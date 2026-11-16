@@ -1,0 +1,34 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: dc-postgres
+    environment:
+      POSTGRES_USER: dc
+      POSTGRES_PASSWORD: dc_dev_pwd
+      POSTGRES_DB: duplachance
+    ports:
+      - "5432:5432"
+    volumes:
+      - dc-pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U dc -d duplachance"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  redis:
+    image: redis:7-alpine
+    container_name: dc-redis
+    ports:
+      - "6379:6379"
+    volumes:
+      - dc-redisdata:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+volumes:
+  dc-pgdata:
+  dc-redisdata:

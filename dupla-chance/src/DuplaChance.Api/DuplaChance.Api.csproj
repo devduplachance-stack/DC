@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+  <ItemGroup>
+    <PackageReference Include="Swashbuckle.AspNetCore" />
+    <PackageReference Include="Serilog.AspNetCore" />
+    <PackageReference Include="Serilog.Sinks.Console" />
+    <PackageReference Include="AspNetCore.HealthChecks.NpgSql" />
+    <PackageReference Include="AspNetCore.HealthChecks.Redis" />
+    <!-- So em tempo de design: permite ao dotnet-ef gerar migracoes usando a API como projeto de inicializacao. -->
+    <PackageReference Include="Microsoft.EntityFrameworkCore.Design" PrivateAssets="all" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\DuplaChance.Shared\DuplaChance.Shared.csproj" />
+    <ProjectReference Include="..\Modules\DuplaChance.Ingestao\DuplaChance.Ingestao.csproj" />
+    <ProjectReference Include="..\Modules\DuplaChance.Risco\DuplaChance.Risco.csproj" />
+    <ProjectReference Include="..\Modules\DuplaChance.Carteira\DuplaChance.Carteira.csproj" />
+    <ProjectReference Include="..\Modules\DuplaChance.Orquestrador\DuplaChance.Orquestrador.csproj" />
+    <ProjectReference Include="..\Modules\DuplaChance.BackOffice\DuplaChance.BackOffice.csproj" />
+  </ItemGroup>
+</Project>
