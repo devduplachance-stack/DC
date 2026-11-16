@@ -22,11 +22,34 @@ public enum LedgerType
 /// </summary>
 public sealed class LedgerEntry
 {
-    public long Id { get; init; }
-    public Guid ClientId { get; init; }
-    public LedgerType Tipo { get; init; }
-    public decimal Valor { get; init; }           // + credita, - debita
-    public string IdempotencyKey { get; init; } = default!;
-    public string? Referencia { get; init; }      // ex.: codigo do bilhete
-    public DateTimeOffset CriadoEm { get; init; } = DateTimeOffset.UtcNow;
+    private LedgerEntry() { } // EF
+
+    /// <summary>
+    /// Unico jeito de criar um lancamento: o Tipo e obrigatorio e tem de ser um LedgerType valido
+    /// (nunca o valor 0).
+    /// </summary>
+    public LedgerEntry(Guid clientId, LedgerType tipo, decimal valor, string idempotencyKey, string? referencia = null)
+    {
+        if (!Enum.IsDefined(tipo))
+            throw new ArgumentOutOfRangeException(nameof(tipo), tipo, "Tipo de lancamento invalido.");
+        if (valor == 0m)
+            throw new ArgumentOutOfRangeException(nameof(valor), "O valor do lancamento nao pode ser zero.");
+        if (string.IsNullOrWhiteSpace(idempotencyKey))
+            throw new ArgumentException("A chave de idempotencia e obrigatoria.", nameof(idempotencyKey));
+
+        ClientId = clientId;
+        Tipo = tipo;
+        Valor = valor;
+        IdempotencyKey = idempotencyKey;
+        Referencia = referencia;
+        CriadoEm = DateTimeOffset.UtcNow;
+    }
+
+    public long Id { get; private set; }
+    public Guid ClientId { get; private set; }
+    public LedgerType Tipo { get; private set; }
+    public decimal Valor { get; private set; }           // + credita, - debita
+    public string IdempotencyKey { get; private set; } = default!;
+    public string? Referencia { get; private set; }      // ex.: codigo do bilhete
+    public DateTimeOffset CriadoEm { get; private set; }
 }

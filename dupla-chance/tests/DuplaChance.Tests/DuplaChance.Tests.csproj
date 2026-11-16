@@ -7,8 +7,10 @@
     <PackageReference Include="xunit" />
     <PackageReference Include="xunit.runner.visualstudio" />
     <PackageReference Include="FluentAssertions" />
+    <PackageReference Include="Microsoft.EntityFrameworkCore.Sqlite" />
   </ItemGroup>
   <ItemGroup>
+    <ProjectReference Include="..\..\src\Modules\DuplaChance.Carteira\DuplaChance.Carteira.csproj" />
     <ProjectReference Include="..\..\src\Modules\DuplaChance.Risco\DuplaChance.Risco.csproj" />
     <ProjectReference Include="..\..\src\DuplaChance.Shared\DuplaChance.Shared.csproj" />
   </ItemGroup>

@@ -1,10 +1,12 @@
 using DuplaChance.Shared.Contracts;
 using DuplaChance.Shared.Domain;
+using Microsoft.EntityFrameworkCore;
 
 namespace DuplaChance.Carteira;
 
 /// <summary>
-/// Saldo derivado do livro-caixa. Semana 2: ligar ao CarteiraDbContext e aos limites de credito do gerente.
+/// Carteira sobre o livro-caixa. O saldo nunca e um campo: e sempre a soma dos lancamentos.
+/// Toda escrita e idempotente pela IdempotencyKey (indice unico no banco).
 /// </summary>
 public sealed class WalletService : IWalletService
 {
@@ -12,11 +14,54 @@ public sealed class WalletService : IWalletService
     public WalletService(CarteiraDbContext db) => _db = db;
 
     public Money SaldoDisponivel(ClientId cliente)
-        => throw new NotImplementedException("Semana 2: somar lancamentos do cliente para derivar o saldo.");
+        => new(_db.Lancamentos.Where(x => x.ClientId == cliente.Value).Sum(x => x.Valor));
 
     public bool TemCredito(ClientId cliente, Money valor)
-        => throw new NotImplementedException("Semana 2: comparar saldo + limite de credito com o valor.");
+        => SaldoDisponivel(cliente).Amount >= valor.Amount;
 
+    /// <summary>O gerente libera credito: lancamento CreditoLiberado de +valor.</summary>
+    public void LiberarCredito(ClientId cliente, Money valor, string idempotencyKey)
+        => Lancar(cliente, LedgerType.CreditoLiberado, +Positivo(valor), idempotencyKey);
+
+    /// <summary>Aposta aceita: lancamento Aposta de -valor (o saldo cai na hora).</summary>
     public void ReservarAposta(ClientId cliente, Money valor, string idempotencyKey)
-        => throw new NotImplementedException("Semana 2-3: inserir lancamento de aposta (idempotente) na transacao.");
+        => Lancar(cliente, LedgerType.Aposta, -Positivo(valor), idempotencyKey);
+
+    /// <summary>Aposta ganha liquidada: lancamento Premio de +valor (valor apostado x odd total).</summary>
+    public void CreditarPremio(ClientId cliente, Money valor, string idempotencyKey)
+        => Lancar(cliente, LedgerType.Premio, +Positivo(valor), idempotencyKey);
+
+    private static decimal Positivo(Money valor)
+        => valor.Amount > 0m
+            ? valor.Amount
+            : throw new ArgumentOutOfRangeException(nameof(valor), "O valor deve ser positivo.");
+
+    /// <summary>
+    /// Insere o lancamento uma unica vez por chave. Chave repetida = mesma mensagem reprocessada:
+    /// nao insere de novo e nao e erro.
+    /// </summary>
+    private void Lancar(ClientId cliente, LedgerType tipo, decimal valorComSinal, string idempotencyKey)
+    {
+        var lancamento = new LedgerEntry(cliente.Value, tipo, valorComSinal, idempotencyKey);
+
+        if (ChaveJaExiste(idempotencyKey))
+            return;
+
+        _db.Lancamentos.Add(lancamento);
+        try
+        {
+            _db.SaveChanges();
+        }
+        catch (DbUpdateException)
+        {
+            // Corrida: outra execucao inseriu a mesma chave entre a consulta e o insert, e o
+            // indice unico rejeitou. Tira o lancamento do contexto e confirma pela propria chave.
+            _db.Entry(lancamento).State = EntityState.Detached;
+            if (!ChaveJaExiste(idempotencyKey))
+                throw; // a falha foi outra coisa
+        }
+    }
+
+    private bool ChaveJaExiste(string idempotencyKey)
+        => _db.Lancamentos.AsNoTracking().Any(x => x.IdempotencyKey == idempotencyKey);
 }
