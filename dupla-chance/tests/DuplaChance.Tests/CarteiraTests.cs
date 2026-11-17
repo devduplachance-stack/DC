@@ -1,9 +1,7 @@
 using DuplaChance.Carteira;
 using DuplaChance.Shared.Domain;
 using FluentAssertions;
-using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.EntityFrameworkCore.Infrastructure;
 using Xunit;
 
 namespace DuplaChance.Tests;
@@ -12,49 +10,20 @@ namespace DuplaChance.Tests;
 // Cada teste tem o seu banco SQLite em memoria (a conexao fica aberta enquanto o teste roda).
 public sealed class CarteiraTests : IDisposable
 {
-    private readonly SqliteConnection _conexao;
+    private static readonly DateTimeOffset Agora = new(2026, 11, 13, 18, 0, 0, TimeSpan.Zero);
+
+    private readonly CarteiraDbTeste _banco = new();
     private readonly CarteiraDbContext _db;
     private readonly WalletService _carteira;
     private readonly ClientId _cliente = new(Guid.NewGuid());
 
     public CarteiraTests()
     {
-        _conexao = new SqliteConnection("DataSource=:memory:");
-        _conexao.Open();
-        _db = new CarteiraDbContext(
-            new DbContextOptionsBuilder<CarteiraDbContext>()
-                .UseSqlite(_conexao)
-                .ReplaceService<IModelCustomizer, DecimalComoRealNoSqlite>()
-                .Options);
-        _db.Database.EnsureCreated();
+        _db = _banco.Db;
         _carteira = new WalletService(_db);
     }
 
-    public void Dispose()
-    {
-        _db.Dispose();
-        _conexao.Dispose();
-    }
-
-    // SO NOS TESTES: o provedor SQLite do EF 8 nao traduz Sum() sobre decimal (o SQLite nao tem
-    // tipo decimal). Aqui as colunas decimal viram REAL (double) para o SUM rodar no banco.
-    // Em producao (Postgres) nada muda: la a coluna segue numeric(18,2) e a soma e exata.
-    private sealed class DecimalComoRealNoSqlite : RelationalModelCustomizer
-    {
-        public DecimalComoRealNoSqlite(ModelCustomizerDependencies dependencies) : base(dependencies) { }
-
-        public override void Customize(ModelBuilder modelBuilder, DbContext context)
-        {
-            base.Customize(modelBuilder, context);
-            foreach (var propriedade in modelBuilder.Model.GetEntityTypes()
-                         .SelectMany(t => t.GetProperties())
-                         .Where(p => p.ClrType == typeof(decimal)))
-            {
-                propriedade.SetProviderClrType(typeof(double));
-                propriedade.SetColumnType("REAL");
-            }
-        }
-    }
+    public void Dispose() => _banco.Dispose();
 
     private decimal Saldo() => _carteira.SaldoDisponivel(_cliente).Amount;
     private int Lancamentos() => _db.Lancamentos.Count(x => x.ClientId == _cliente.Value);
@@ -92,7 +61,7 @@ public sealed class CarteiraTests : IDisposable
         _carteira.LiberarCredito(_cliente, new Money(500m), "credito:1");
         _carteira.ReservarAposta(_cliente, new Money(100m), "aposta:X");
 
-        _carteira.CreditarPremio(_cliente, new Money(100m) * 2.0m, "premio:X");
+        _carteira.CreditarPremio(_cliente, new Money(100m) * 2.0m, "premio:X", Agora);
 
         Saldo().Should().Be(600m);
     }
@@ -114,9 +83,9 @@ public sealed class CarteiraTests : IDisposable
     {
         _carteira.LiberarCredito(_cliente, new Money(500m), "credito:1");
         _carteira.ReservarAposta(_cliente, new Money(100m), "aposta:X");
-        _carteira.CreditarPremio(_cliente, new Money(200m), "premio:X");
+        _carteira.CreditarPremio(_cliente, new Money(200m), "premio:X", Agora);
 
-        _carteira.CreditarPremio(_cliente, new Money(200m), "premio:X");
+        _carteira.CreditarPremio(_cliente, new Money(200m), "premio:X", Agora);
 
         Saldo().Should().Be(600m);
         Lancamentos().Should().Be(3);
@@ -137,7 +106,7 @@ public sealed class CarteiraTests : IDisposable
     [Fact] // secao 3: o banco rejeita chave repetida (a rede de seguranca por baixo do servico)
     public void Indice_unico_rejeita_chave_de_idempotencia_repetida()
     {
-        _carteira.CreditarPremio(_cliente, new Money(200m), "premio:X");
+        _carteira.CreditarPremio(_cliente, new Money(200m), "premio:X", Agora);
 
         _db.Lancamentos.Add(new LedgerEntry(_cliente.Value, LedgerType.Premio, 200m, "premio:X"));
         var salvar = () => _db.SaveChanges();

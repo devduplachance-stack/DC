@@ -11,7 +11,14 @@ namespace DuplaChance.Carteira;
 public sealed class WalletService : IWalletService
 {
     private readonly CarteiraDbContext _db;
-    public WalletService(CarteiraDbContext db) => _db = db;
+    private readonly TimeProvider _relogio;
+
+    /// <param name="relogio">Carimba o CriadoEm de cada lancamento. Sem ele, o relogio do sistema.</param>
+    public WalletService(CarteiraDbContext db, TimeProvider? relogio = null)
+    {
+        _db = db;
+        _relogio = relogio ?? TimeProvider.System;
+    }
 
     public Money SaldoDisponivel(ClientId cliente)
         => new(_db.Lancamentos.Where(x => x.ClientId == cliente.Value).Sum(x => x.Valor));
@@ -27,9 +34,12 @@ public sealed class WalletService : IWalletService
     public void ReservarAposta(ClientId cliente, Money valor, string idempotencyKey)
         => Lancar(cliente, LedgerType.Aposta, -Positivo(valor), idempotencyKey);
 
-    /// <summary>Aposta ganha liquidada: lancamento Premio de +valor (valor apostado x odd total).</summary>
-    public void CreditarPremio(ClientId cliente, Money valor, string idempotencyKey)
-        => Lancar(cliente, LedgerType.Premio, +Positivo(valor), idempotencyKey);
+    /// <summary>
+    /// Aposta ganha liquidada: lancamento Premio de +valor (valor apostado x odd total), carimbado
+    /// com o instante da liquidacao (e nao com o relogio), para cair na mesma semana do bilhete.
+    /// </summary>
+    public void CreditarPremio(ClientId cliente, Money valor, string idempotencyKey, DateTimeOffset liquidadoEm)
+        => Lancar(cliente, LedgerType.Premio, +Positivo(valor), idempotencyKey, liquidadoEm);
 
     private static decimal Positivo(Money valor)
         => valor.Amount > 0m
@@ -40,9 +50,11 @@ public sealed class WalletService : IWalletService
     /// Insere o lancamento uma unica vez por chave. Chave repetida = mesma mensagem reprocessada:
     /// nao insere de novo e nao e erro.
     /// </summary>
-    private void Lancar(ClientId cliente, LedgerType tipo, decimal valorComSinal, string idempotencyKey)
+    private void Lancar(
+        ClientId cliente, LedgerType tipo, decimal valorComSinal, string idempotencyKey, DateTimeOffset? criadoEm = null)
     {
-        var lancamento = new LedgerEntry(cliente.Value, tipo, valorComSinal, idempotencyKey);
+        var lancamento = new LedgerEntry(
+            cliente.Value, tipo, valorComSinal, idempotencyKey, criadoEm: criadoEm ?? _relogio.GetUtcNow());
 
         if (ChaveJaExiste(idempotencyKey))
             return;

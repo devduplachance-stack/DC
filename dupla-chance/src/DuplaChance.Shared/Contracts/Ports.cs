@@ -10,6 +10,9 @@ public interface IOddsIngestionPort
 {
     Price? ObterPrecoAtual(SelectionId selecao);
     bool MercadoAberto(MarketId mercado);
+
+    /// <summary>Mercado e jogo reais da selecao, ou null se a selecao nao existe no catalogo.</summary>
+    SelectionLink? ObterVinculo(SelectionId selecao);
 }
 
 public enum RiskOutcome { Aceitar, Recusar, Descarregar }
@@ -23,7 +26,10 @@ public sealed record RiskDecision(RiskOutcome Resultado, string? Motivo = null)
 
 public sealed record BetContext(BetSlipInput Aposta, decimal OddTotal);
 
-/// <summary>Modulo de Risco. Decide aceitar, recusar ou mandar ao descarrego, pelos limites configuraveis.</summary>
+/// <summary>
+/// Modulo de Risco. Tres vereditos: Recusar (passou de um limite duro), Descarregar (aceitavel,
+/// mas arriscada: aceita e vai para a mesa de risco) ou Aceitar.
+/// </summary>
 public interface IRiskEvaluator
 {
     RiskDecision Avaliar(BetContext contexto);
@@ -35,6 +41,29 @@ public interface IWalletService
     Money SaldoDisponivel(ClientId cliente);
     bool TemCredito(ClientId cliente, Money valor);
     void ReservarAposta(ClientId cliente, Money valor, string idempotencyKey);
+    /// <param name="liquidadoEm">Instante da liquidacao do bilhete: vira o CriadoEm do lancamento de premio.</param>
+    void CreditarPremio(ClientId cliente, Money valor, string idempotencyKey, DateTimeOffset liquidadoEm);
+}
+
+/// <summary>Estado da conta, implementado pela Carteira. So a conta Bloqueada nao pode apostar.</summary>
+public interface IContaPort
+{
+    bool PodeApostar(ClientId cliente);
+}
+
+/// <summary>
+/// Leitura dos bilhetes para o fechamento semanal, implementada pelo Orquestrador.
+/// </summary>
+public interface IBilheteConsulta
+{
+    /// <summary>Soma dos valores apostados (stake) dos bilhetes que estavam Abertos no corte.</summary>
+    Money SomaStakesAbertos(ClientId cliente, DateTimeOffset corte);
+
+    /// <summary>
+    /// Soma de (premio - stake) dos bilhetes liquidados na janela (inicio, corte], pelo LiquidadoEm.
+    /// Ganho contribui stake x (odd - 1); perdido contribui -stake.
+    /// </summary>
+    Money ResultadoLiquidado(ClientId cliente, DateTimeOffset inicio, DateTimeOffset corte);
 }
 
 /// <summary>Orquestrador (motor de aceitacao). Coordena odds -> risco -> carteira numa transacao local.</summary>

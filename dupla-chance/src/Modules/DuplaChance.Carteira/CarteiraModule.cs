@@ -1,4 +1,5 @@
 using DuplaChance.Shared.Contracts;
+using DuplaChance.Shared.Domain;
 using DuplaChance.Shared.Modules;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
@@ -6,6 +7,8 @@ using Microsoft.AspNetCore.Routing;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Hosting;
 
 namespace DuplaChance.Carteira;
 
@@ -16,13 +19,91 @@ public sealed class CarteiraModule : IModule
     public void RegistrarServicos(IServiceCollection services, IConfiguration config)
     {
         services.AddDbContext<CarteiraDbContext>(o =>
-            o.UseNpgsql(config.GetConnectionString("Postgres")));
-        services.AddScoped<IWalletService, WalletService>();
+        {
+            // Dev sem Postgres: banco em memoria, perdido ao reiniciar. Nunca ligar fora de dev.
+            if (config.GetValue<bool>("Banco:EmMemoria"))
+                o.UseInMemoryDatabase("carteira");
+            else
+                o.UseNpgsql(config.GetConnectionString("Postgres"));
+        });
+        services.TryAddSingleton(TimeProvider.System);
+        services.AddScoped<WalletService>();
+        services.AddScoped<IWalletService>(sp => sp.GetRequiredService<WalletService>());
+        services.AddScoped<FechamentoService>();
+        services.AddScoped<IContaPort, ContaConsulta>();
     }
 
     public void MapearEndpoints(IEndpointRouteBuilder endpoints)
     {
         endpoints.MapGet("/api/carteira/status", () => Results.Ok(new { modulo = "Carteira", estado = "stub" }))
                  .WithTags("Carteira");
+
+        // So em dev, sem autenticacao: liberar credito e ver saldo para testar a aposta no Swagger.
+        // O fluxo real de liberacao pelo gerente (back-office) ainda nao existe.
+        var ambiente = endpoints.ServiceProvider.GetRequiredService<IHostEnvironment>();
+        if (!ambiente.IsDevelopment())
+            return;
+
+        endpoints.MapPost("/api/carteira/creditos", (LiberarCreditoRequest req, WalletService carteira) =>
+        {
+            if (req.Valor <= 0m)
+                return Results.BadRequest(new { motivo = "valor deve ser positivo" });
+
+            var cliente = new ClientId(req.ClienteId);
+            carteira.LiberarCredito(cliente, new Money(req.Valor), $"credito:{req.IdLiberacao ?? Guid.NewGuid().ToString("N")}");
+            return Results.Ok(new { clienteId = req.ClienteId, saldo = carteira.SaldoDisponivel(cliente).Amount });
+        }).WithTags("Carteira (dev)");
+
+        endpoints.MapGet("/api/carteira/{clienteId:guid}/saldo", (Guid clienteId, IWalletService carteira)
+            => Results.Ok(new { clienteId, saldo = carteira.SaldoDisponivel(new ClientId(clienteId)).Amount }))
+            .WithTags("Carteira (dev)");
+
+        // Em producao o fechamento nao e chamado a mao: vira um job agendado (domingo 23:59 de
+        // Brasilia, para todos os clientes), com o resultado acompanhado pelo gerente no back-office.
+        endpoints.MapPost("/api/fechamento", (FecharSemanaRequest req, FechamentoService fechamento, TimeProvider relogio) =>
+        {
+            // Sem datas, fecha o que existe ate agora. (O job de producao usa SemanaCorrente.)
+            var agora = relogio.GetUtcNow();
+            var cliente = new ClientId(req.ClienteId);
+            var corte = req.Corte ?? agora;
+
+            // Inicio padrao: corte - 7 dias, mas nunca antes do ultimo corte ja fechado. Com o corte
+            // em "agora", cada chamada tem um corte diferente; sem isso, a janela de 7 dias contaria
+            // de novo bilhetes ja fechados e pagaria (ou cobraria) duas vezes.
+            var ultimoCorte = fechamento.UltimoCorteFechado(cliente);
+            var inicio = req.InicioSemana
+                ?? (ultimoCorte is { } u && u > corte.AddDays(-7) && u < corte ? u : corte.AddDays(-7));
+            if (inicio >= corte)
+                return Results.BadRequest(new { motivo = "inicioSemana deve ser anterior ao corte" });
+
+            var r = fechamento.FecharSemana(cliente, inicio, corte);
+            return Results.Ok(new
+            {
+                clienteId = req.ClienteId,
+                inicioSemana = inicio,
+                corte,
+                aviso = corte > agora
+                    ? "corte no futuro: o que acontecer até ele não entra, e este corte não pode ser fechado de novo"
+                    : null,
+                fechou = r.Fechou,
+                resultadoSemana = r.ResultadoSemana,
+                aPagar = r.APagar,
+                somaAbertos = r.SomaAbertos,
+                saldoAposCorte = r.SaldoAposCorte,
+                pendencia = r.PendenciaCriada is { } p
+                    ? new { id = p.Id, valor = p.Valor, criadaEm = p.CriadaEm, prazo = p.Prazo, status = p.Status.ToString() }
+                    : null,
+                novoEstado = r.NovoEstado.ToString(),
+            });
+        }).WithTags("Carteira (dev)");
     }
 }
+
+/// <summary>
+/// Corpo do POST /api/fechamento (dev). Sem Corte, o corte e agora. Sem InicioSemana, o inicio e
+/// corte - 7 dias, ou o ultimo corte ja fechado do cliente, se for mais recente.
+/// </summary>
+public sealed record FecharSemanaRequest(Guid ClienteId, DateTimeOffset? InicioSemana, DateTimeOffset? Corte);
+
+/// <summary>Corpo do POST /api/carteira/creditos (dev). IdLiberacao torna a chamada idempotente.</summary>
+public sealed record LiberarCreditoRequest(Guid ClienteId, decimal Valor, string? IdLiberacao);

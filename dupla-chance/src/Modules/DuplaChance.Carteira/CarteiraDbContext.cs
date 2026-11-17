@@ -9,6 +9,7 @@ public sealed class CarteiraDbContext : DbContext
     public DbSet<LedgerEntry> Lancamentos => Set<LedgerEntry>();
     public DbSet<Conta> Contas => Set<Conta>();
     public DbSet<Pendencia> Pendencias => Set<Pendencia>();
+    public DbSet<FechamentoSemana> Fechamentos => Set<FechamentoSemana>();
 
     protected override void OnModelCreating(ModelBuilder b)
     {
@@ -31,5 +32,14 @@ public sealed class CarteiraDbContext : DbContext
         p.HasKey(x => x.Id);
         p.Property(x => x.Valor).HasColumnType("numeric(18,2)");
         p.HasIndex(x => x.ClientId);
+
+        var f = b.Entity<FechamentoSemana>();
+        f.ToTable("fechamento_semana");
+        f.HasKey(x => x.Id);
+        f.Property(x => x.Resultado).HasColumnType("numeric(18,2)");
+        f.Property(x => x.APagar).HasColumnType("numeric(18,2)");
+        f.Property(x => x.SomaAbertos).HasColumnType("numeric(18,2)");
+        // Um fechamento por cliente e corte: e isto que torna o fechamento idempotente.
+        f.HasIndex(x => new { x.ClientId, x.Corte }).IsUnique();
     }
 }

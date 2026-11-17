@@ -12,8 +12,8 @@ using Npgsql.EntityFrameworkCore.PostgreSQL.Metadata;
 namespace DuplaChance.Carteira.Migrations
 {
     [DbContext(typeof(CarteiraDbContext))]
-    [Migration("20261116123354_InicialCarteira")]
-    partial class InicialCarteira
+    [Migration("20261117003755_FechamentoSemana")]
+    partial class FechamentoSemana
     {
         /// <inheritdoc />
         protected override void BuildTargetModel(ModelBuilder modelBuilder)
@@ -39,6 +39,37 @@ namespace DuplaChance.Carteira.Migrations
                     b.HasKey("ClientId");
 
                     b.ToTable("conta", (string)null);
+                });
+
+            modelBuilder.Entity("DuplaChance.Carteira.FechamentoSemana", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<long>("Id"));
+
+                    b.Property<decimal>("APagar")
+                        .HasColumnType("numeric(18,2)");
+
+                    b.Property<Guid>("ClientId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("Corte")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<decimal>("Resultado")
+                        .HasColumnType("numeric(18,2)");
+
+                    b.Property<decimal>("SomaAbertos")
+                        .HasColumnType("numeric(18,2)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ClientId", "Corte")
+                        .IsUnique();
+
+                    b.ToTable("fechamento_semana", (string)null);
                 });
 
             modelBuilder.Entity("DuplaChance.Carteira.LedgerEntry", b =>

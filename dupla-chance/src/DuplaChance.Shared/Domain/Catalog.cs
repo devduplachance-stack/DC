@@ -24,6 +24,12 @@ public sealed record Selection(
     MarketId MarketId,
     string Rotulo);        // ex.: "Mandante", "Mais de 2.5"
 
+/// <summary>
+/// Relacao autoritativa de uma selecao no catalogo da casa: o mercado e o jogo a que ela pertence.
+/// Quem decide isso e a casa, nunca os ids que vieram do cliente.
+/// </summary>
+public sealed record SelectionLink(SelectionId SelectionId, MarketId MarketId, FixtureId FixtureId);
+
 /// <summary>Preco versionado. Version + AsOf permitem recusar aposta em odd vencida.</summary>
 public sealed record Price(
     SelectionId SelectionId,

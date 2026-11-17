@@ -28,7 +28,13 @@ public sealed class LedgerEntry
     /// Unico jeito de criar um lancamento: o Tipo e obrigatorio e tem de ser um LedgerType valido
     /// (nunca o valor 0).
     /// </summary>
-    public LedgerEntry(Guid clientId, LedgerType tipo, decimal valor, string idempotencyKey, string? referencia = null)
+    /// <param name="criadoEm">
+    /// Instante do lancamento. O fechamento semanal so soma o que tem CriadoEm ate o corte, entao
+    /// quem lanca deve informar o instante; sem ele, vale o relogio do sistema.
+    /// </param>
+    public LedgerEntry(
+        Guid clientId, LedgerType tipo, decimal valor, string idempotencyKey,
+        string? referencia = null, DateTimeOffset? criadoEm = null)
     {
         if (!Enum.IsDefined(tipo))
             throw new ArgumentOutOfRangeException(nameof(tipo), tipo, "Tipo de lancamento invalido.");
@@ -42,7 +48,7 @@ public sealed class LedgerEntry
         Valor = valor;
         IdempotencyKey = idempotencyKey;
         Referencia = referencia;
-        CriadoEm = DateTimeOffset.UtcNow;
+        CriadoEm = (criadoEm ?? DateTimeOffset.UtcNow).ToUniversalTime();
     }
 
     public long Id { get; private set; }

@@ -11,6 +11,8 @@
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\..\src\Modules\DuplaChance.Carteira\DuplaChance.Carteira.csproj" />
+    <ProjectReference Include="..\..\src\Modules\DuplaChance.Orquestrador\DuplaChance.Orquestrador.csproj" />
+    <ProjectReference Include="..\..\src\Modules\DuplaChance.Ingestao\DuplaChance.Ingestao.csproj" />
     <ProjectReference Include="..\..\src\Modules\DuplaChance.Risco\DuplaChance.Risco.csproj" />
     <ProjectReference Include="..\..\src\DuplaChance.Shared\DuplaChance.Shared.csproj" />
   </ItemGroup>

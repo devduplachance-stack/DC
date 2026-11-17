@@ -8,11 +8,16 @@ public sealed record BetSelectionInput(
     decimal OddVista,
     long VersionVista);
 
+/// <summary>
+/// Pedido de aposta. RequestId e o identificador da requisicao (idempotencia): a mesma requisicao
+/// do mesmo cliente, repetida, devolve o mesmo bilhete e nao reserva credito de novo.
+/// </summary>
 public sealed record BetSlipInput(
     ClientId Cliente,
     BetType Tipo,
     IReadOnlyList<BetSelectionInput> Selecoes,
-    Money Valor);
+    Money Valor,
+    string RequestId);
 
 public enum PlacementStatus { Aceita, Recusada, EnviadaParaDescarrego }
 

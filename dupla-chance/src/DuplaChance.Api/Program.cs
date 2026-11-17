@@ -25,11 +25,25 @@ foreach (var m in modules)
 builder.Services.AddEndpointsApiExplorer();
 builder.Services.AddSwaggerGen();
 
+// --- CORS so em dev: o frontend Next.js (dupla-chance-web) roda em outra porta. ---
+// Em producao, liberar so a origem real do site (configuracao, nunca "*").
+const string CorsFrontendDev = "frontend-dev";
+if (builder.Environment.IsDevelopment())
+{
+    var origens = builder.Configuration.GetSection("Frontend:Origens").Get<string[]>()
+                  ?? new[] { "http://localhost:3000" };
+    builder.Services.AddCors(o => o.AddPolicy(CorsFrontendDev, p => p
+        .WithOrigins(origens)
+        .AllowAnyHeader()
+        .AllowAnyMethod()));
+}
+
 // --- Health checks: Postgres e Redis (feed morto entra na Semana 3). ---
 var pg = builder.Configuration.GetConnectionString("Postgres");
 var redis = builder.Configuration.GetConnectionString("Redis");
 var health = builder.Services.AddHealthChecks();
-if (!string.IsNullOrWhiteSpace(pg)) health.AddNpgSql(pg, name: "postgres");
+var bancoEmMemoria = builder.Configuration.GetValue<bool>("Banco:EmMemoria");
+if (!bancoEmMemoria && !string.IsNullOrWhiteSpace(pg)) health.AddNpgSql(pg, name: "postgres");
 if (!string.IsNullOrWhiteSpace(redis)) health.AddRedis(redis, name: "redis");
 
 var app = builder.Build();
@@ -45,6 +59,7 @@ app.Use(async (http, next) =>
 
 if (app.Environment.IsDevelopment())
 {
+    app.UseCors(CorsFrontendDev);
     app.UseSwagger();
     app.UseSwaggerUI();
 }
