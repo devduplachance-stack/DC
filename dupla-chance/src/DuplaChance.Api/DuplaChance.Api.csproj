@@ -9,6 +9,7 @@
     <PackageReference Include="Microsoft.EntityFrameworkCore.Design" PrivateAssets="all" />
   </ItemGroup>
   <ItemGroup>
+    <ProjectReference Include="..\Modules\DuplaChance.Auditoria\DuplaChance.Auditoria.csproj" />
     <ProjectReference Include="..\DuplaChance.Shared\DuplaChance.Shared.csproj" />
     <ProjectReference Include="..\Modules\DuplaChance.Identidade\DuplaChance.Identidade.csproj" />
     <ProjectReference Include="..\Modules\DuplaChance.Ingestao\DuplaChance.Ingestao.csproj" />

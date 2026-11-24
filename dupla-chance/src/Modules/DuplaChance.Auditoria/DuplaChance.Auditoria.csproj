@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.EntityFrameworkCore" />
+    <PackageReference Include="Npgsql.EntityFrameworkCore.PostgreSQL" />
+    <!-- So para dev sem Postgres (Banco:EmMemoria = true). -->
+    <PackageReference Include="Microsoft.EntityFrameworkCore.InMemory" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\\..\\DuplaChance.Shared\\DuplaChance.Shared.csproj" />
+    <ProjectReference Include="..\..\DuplaChance.Seguranca\DuplaChance.Seguranca.csproj" />
+  </ItemGroup>
+</Project>

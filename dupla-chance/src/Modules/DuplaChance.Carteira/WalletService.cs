@@ -26,8 +26,11 @@ public sealed class WalletService : IWalletService
     public bool TemCredito(ClientId cliente, Money valor)
         => SaldoDisponivel(cliente).Amount >= valor.Amount;
 
-    /// <summary>O gerente libera credito: lancamento CreditoLiberado de +valor.</summary>
-    public void LiberarCredito(ClientId cliente, Money valor, string idempotencyKey)
+    /// <summary>
+    /// O gerente libera credito: lancamento CreditoLiberado de +valor. Devolve true se lancou agora;
+    /// false se a chave ja existia (mesma liberacao reenviada: nada mudou).
+    /// </summary>
+    public bool LiberarCredito(ClientId cliente, Money valor, string idempotencyKey)
         => Lancar(cliente, LedgerType.CreditoLiberado, +Positivo(valor), idempotencyKey);
 
     /// <summary>Aposta aceita: lancamento Aposta de -valor (o saldo cai na hora).</summary>
@@ -48,16 +51,16 @@ public sealed class WalletService : IWalletService
 
     /// <summary>
     /// Insere o lancamento uma unica vez por chave. Chave repetida = mesma mensagem reprocessada:
-    /// nao insere de novo e nao e erro.
+    /// nao insere de novo e nao e erro. Devolve true so quando este chamado inseriu.
     /// </summary>
-    private void Lancar(
+    private bool Lancar(
         ClientId cliente, LedgerType tipo, decimal valorComSinal, string idempotencyKey, DateTimeOffset? criadoEm = null)
     {
         var lancamento = new LedgerEntry(
             cliente.Value, tipo, valorComSinal, idempotencyKey, criadoEm: criadoEm ?? _relogio.GetUtcNow());
 
         if (ChaveJaExiste(idempotencyKey))
-            return;
+            return false;
 
         _db.Lancamentos.Add(lancamento);
         try
@@ -71,7 +74,9 @@ public sealed class WalletService : IWalletService
             _db.Entry(lancamento).State = EntityState.Detached;
             if (!ChaveJaExiste(idempotencyKey))
                 throw; // a falha foi outra coisa
+            return false;
         }
+        return true;
     }
 
     private bool ChaveJaExiste(string idempotencyKey)

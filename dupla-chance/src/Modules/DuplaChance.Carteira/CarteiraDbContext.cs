@@ -10,6 +10,7 @@ public sealed class CarteiraDbContext : DbContext
     public DbSet<Conta> Contas => Set<Conta>();
     public DbSet<Pendencia> Pendencias => Set<Pendencia>();
     public DbSet<FechamentoSemana> Fechamentos => Set<FechamentoSemana>();
+    public DbSet<RegistroBloqueio> Bloqueios => Set<RegistroBloqueio>();
 
     protected override void OnModelCreating(ModelBuilder b)
     {
@@ -41,5 +42,12 @@ public sealed class CarteiraDbContext : DbContext
         f.Property(x => x.SomaAbertos).HasColumnType("numeric(18,2)");
         // Um fechamento por cliente e corte: e isto que torna o fechamento idempotente.
         f.HasIndex(x => new { x.ClientId, x.Corte }).IsUnique();
+
+        // Log de bloqueio/desbloqueio: append-only (o codigo so insere).
+        var r = b.Entity<RegistroBloqueio>();
+        r.ToTable("registro_bloqueio");
+        r.HasKey(x => x.Id);
+        r.Property(x => x.Motivo).HasMaxLength(BloqueioService.TamanhoMaximoMotivo);
+        r.HasIndex(x => x.ClientId);
     }
 }

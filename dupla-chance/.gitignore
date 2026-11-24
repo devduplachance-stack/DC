@@ -1,0 +1,14 @@
+## .NET
+bin/
+obj/
+*.user
+.vs/
+## Rider
+.idea/
+## Env
+.env
+appsettings.*.Local.json
+## OS
+.DS_Store
+## Node (futuro front)
+node_modules/

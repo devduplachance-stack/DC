@@ -1,0 +1,78 @@
+using System.Globalization;
+using System.Security.Claims;
+using Microsoft.Extensions.Logging;
+
+namespace DuplaChance.Seguranca;
+
+/// <summary>Acoes de gestao auditadas. Gravado como inteiro: nunca renumerar.</summary>
+public enum AcaoAuditoria
+{
+    CreditoLiberado = 1,
+    BilheteLiquidado = 2,
+    ContaBloqueada = 3,
+    ContaDesbloqueada = 4,
+}
+
+/// <summary>Quem fez a acao: o usuario do token e o perfil dele naquele momento.</summary>
+public sealed record Ator(Guid UsuarioId, string Perfil);
+
+/// <summary>
+/// Um evento da trilha de auditoria. Alvo: o cliente afetado e, quando houver, o bilhete.
+/// Detalhes: pares chave/valor ja formatados como texto invariante (ex.: "valor" = "100.00").
+/// </summary>
+public sealed record EventoAuditoria(
+    AcaoAuditoria Acao,
+    Ator Ator,
+    Guid? ClienteId,
+    Guid? BilheteId,
+    IReadOnlyDictionary<string, string?> Detalhes,
+    DateTimeOffset Em);
+
+/// <summary>
+/// Porta de escrita da auditoria. Implementada pelo modulo Auditoria; Carteira e Orquestrador
+/// dependem so desta interface, nunca do modulo.
+/// </summary>
+public interface IRegistroAuditoria
+{
+    /// <summary>Acrescenta o evento a trilha (so insercao).</summary>
+    void Registrar(EventoAuditoria evento);
+}
+
+public static class AtorDoToken
+{
+    /// <summary>Ator a partir do token (sub + perfil). Sem um dos dois: null.</summary>
+    public static Ator? Ator(this ClaimsPrincipal usuario)
+        => usuario.UsuarioIdDoToken() is { } id && usuario.FindFirst(ClaimsDuplaChance.Perfil)?.Value is { Length: > 0 } perfil
+            ? new Ator(id, perfil)
+            : null;
+}
+
+/// <summary>Formatacao dos valores dos detalhes: sempre invariante, para a trilha nao depender de cultura.</summary>
+public static class DetalheAuditoria
+{
+    public static string Dinheiro(decimal valor) => valor.ToString("0.00", CultureInfo.InvariantCulture);
+}
+
+public static class RegistroAuditoriaExtensions
+{
+    /// <summary>
+    /// Registra DEPOIS que a acao ja foi gravada no banco do modulo. A auditoria vive em outro
+    /// DbContext, entao nao entra na mesma transacao: se a gravacao do evento falhar, a acao nao e
+    /// desfeita nem a requisicao falha; o evento inteiro vai para o log da aplicacao como Critical,
+    /// para ser reposto a mao. (Garantia forte exige outbox na transacao do modulo: proximo passo.)
+    /// </summary>
+    public static void RegistrarAposAcao(
+        this IRegistroAuditoria auditoria, EventoAuditoria evento, ILogger log)
+    {
+        try
+        {
+            auditoria.Registrar(evento);
+        }
+        catch (Exception ex)
+        {
+            log.LogCritical(
+                ex, "AUDITORIA NAO GRAVADA: {Acao} por {Usuario} ({Perfil}) cliente {Cliente} bilhete {Bilhete} em {Em} detalhes {@Detalhes}",
+                evento.Acao, evento.Ator.UsuarioId, evento.Ator.Perfil, evento.ClienteId, evento.BilheteId, evento.Em, evento.Detalhes);
+        }
+    }
+}

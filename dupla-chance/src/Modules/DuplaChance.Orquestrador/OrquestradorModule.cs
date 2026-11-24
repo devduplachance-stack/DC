@@ -117,7 +117,7 @@ public sealed class OrquestradorModule : IModule
 
         endpoints.MapPost("/api/bilhetes/{bilheteId:guid}/liquidar", [Authorize(Roles = Perfis.Gestao)]
             Results<Ok<LiquidacaoResposta>, NotFound<ErroOrquestrador>, BadRequest<ErroOrquestrador>>
-            (Guid bilheteId, LiquidarRequest req, LiquidacaoService liquidacao, TimeProvider relogio) =>
+            (Guid bilheteId, LiquidarRequest req, ClaimsPrincipal usuario, LiquidacaoService liquidacao, TimeProvider relogio) =>
         {
             if (req.Resultados is null || req.Resultados.Count == 0)
                 return TypedResults.BadRequest(new ErroOrquestrador("informe o resultado de cada seleção (Won ou Lost)"));
@@ -132,7 +132,9 @@ public sealed class OrquestradorModule : IModule
 
             try
             {
-                var r = liquidacao.LiquidarBilhete(bilheteId, resultados, req.LiquidadoEm ?? relogio.GetUtcNow());
+                // Com o ator do token, a liquidacao entra na trilha de auditoria (BilheteLiquidado).
+                var agora = relogio.GetUtcNow();
+                var r = liquidacao.LiquidarBilhete(bilheteId, resultados, req.LiquidadoEm ?? agora, usuario.Ator(), agora);
                 return TypedResults.Ok(new LiquidacaoResposta(
                     r.BilheteId, r.Liquidou, r.Status.ToString(), r.PremioCreditado, r.LiquidadoEm));
             }

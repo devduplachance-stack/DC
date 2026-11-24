@@ -10,6 +10,7 @@
     <PackageReference Include="Microsoft.EntityFrameworkCore.Sqlite" />
   </ItemGroup>
   <ItemGroup>
+    <ProjectReference Include="..\..\src\Modules\DuplaChance.Auditoria\DuplaChance.Auditoria.csproj" />
     <ProjectReference Include="..\..\src\Modules\DuplaChance.Carteira\DuplaChance.Carteira.csproj" />
     <ProjectReference Include="..\..\src\Modules\DuplaChance.Orquestrador\DuplaChance.Orquestrador.csproj" />
     <ProjectReference Include="..\..\src\Modules\DuplaChance.Ingestao\DuplaChance.Ingestao.csproj" />

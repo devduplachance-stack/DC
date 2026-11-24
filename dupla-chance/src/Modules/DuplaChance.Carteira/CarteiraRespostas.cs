@@ -9,6 +9,21 @@ public sealed record ErroCarteira(string Motivo);
 /// <summary>Saldo do cliente, derivado do livro-caixa.</summary>
 public sealed record SaldoResposta(Guid ClienteId, decimal Saldo);
 
+/// <summary>
+/// Estado da conta para as telas. Bloqueio traz o ultimo bloqueio manual quando a conta esta
+/// Bloqueada (null em outros estados ou se o bloqueio veio do vencimento de pendencia).
+/// </summary>
+public sealed record ContaResposta(Guid ClienteId, string Estado, bool PodeApostar, BloqueioResposta? Bloqueio);
+
+/// <summary>
+/// Ultimo bloqueio manual. Motivo e BloqueadoPor so vao para Gerente/Admin: o motivo e uma anotacao
+/// interna da casa; o cliente ve apenas que esta bloqueado e desde quando.
+/// </summary>
+public sealed record BloqueioResposta(DateTimeOffset Em, string? Motivo, Guid? BloqueadoPor);
+
+/// <summary>Corpo de POST /api/carteira/{clienteId}/bloquear (motivo obrigatorio) e /desbloquear (opcional).</summary>
+public sealed record MotivoRequest(string? Motivo);
+
 /// <summary>Resultado do fechamento de uma semana do cliente.</summary>
 public sealed record FechamentoResposta(
     Guid ClienteId,

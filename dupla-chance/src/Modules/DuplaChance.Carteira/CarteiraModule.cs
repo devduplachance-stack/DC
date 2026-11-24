@@ -34,6 +34,8 @@ public sealed class CarteiraModule : IModule
         services.AddScoped<WalletService>();
         services.AddScoped<IWalletService>(sp => sp.GetRequiredService<WalletService>());
         services.AddScoped<FechamentoService>();
+        services.AddScoped<BloqueioService>();
+        services.AddScoped<CreditoService>();
         services.AddScoped<IContaPort, ContaConsulta>();
     }
 
@@ -42,20 +44,67 @@ public sealed class CarteiraModule : IModule
         endpoints.MapGet("/api/carteira/status", () => Results.Ok(new { modulo = "Carteira", estado = "stub" }))
                  .WithTags("Carteira");
 
+        // ---- Estado da conta e bloqueio manual (nao sao so de dev) ----
+
+        // Dono OU gestao. O cliente ve que esta bloqueado e desde quando; o motivo e quem bloqueou
+        // so vao para Gerente/Admin.
+        endpoints.MapGet("/api/carteira/{clienteId:guid}/conta",
+            Results<Ok<ContaResposta>, ForbidHttpResult> (Guid clienteId, ClaimsPrincipal usuario, BloqueioService bloqueios) =>
+        {
+            if (!usuario.PodeAcessarCliente(clienteId))
+                return TypedResults.Forbid();
+
+            var s = bloqueios.Situacao(clienteId);
+            var gestao = usuario.EhGestao();
+            var bloqueio = s.UltimoBloqueio is { } b
+                ? new BloqueioResposta(b.Em, gestao ? b.Motivo : null, gestao ? b.UsuarioId : null)
+                : null;
+            return TypedResults.Ok(new ContaResposta(clienteId, s.Estado.ToString(), s.PodeApostar, bloqueio));
+        })
+            .RequireAuthorization()
+            .Produces(StatusCodes.Status401Unauthorized)
+            .Produces(StatusCodes.Status403Forbidden)
+            .WithTags("Carteira");
+
+        // So Gerente/Admin. Quem bloqueou vem do token; o instante, do relogio do servidor.
+        endpoints.MapPost("/api/carteira/{clienteId:guid}/bloquear", [Authorize(Roles = Perfis.Gestao)]
+            Results<Ok<ContaResposta>, BadRequest<ErroCarteira>, Conflict<ErroCarteira>, ForbidHttpResult>
+            (Guid clienteId, MotivoRequest req, ClaimsPrincipal usuario, BloqueioService bloqueios, TimeProvider relogio) =>
+                usuario.Ator() is { } quem
+                    ? Responder(clienteId, bloqueios.Bloquear(clienteId, req.Motivo, quem, relogio.GetUtcNow()), bloqueios)
+                    : TypedResults.Forbid())
+            .Produces(StatusCodes.Status401Unauthorized)
+            .Produces(StatusCodes.Status403Forbidden)
+            .WithTags("Carteira");
+
+        // So Gerente/Admin: Bloqueada -> Ativa. Motivo opcional.
+        endpoints.MapPost("/api/carteira/{clienteId:guid}/desbloquear", [Authorize(Roles = Perfis.Gestao)]
+            Results<Ok<ContaResposta>, BadRequest<ErroCarteira>, Conflict<ErroCarteira>, ForbidHttpResult>
+            (Guid clienteId, MotivoRequest? req, ClaimsPrincipal usuario, BloqueioService bloqueios, TimeProvider relogio) =>
+                usuario.Ator() is { } quem
+                    ? Responder(clienteId, bloqueios.Desbloquear(clienteId, req?.Motivo, quem, relogio.GetUtcNow()), bloqueios)
+                    : TypedResults.Forbid())
+            .Produces(StatusCodes.Status401Unauthorized)
+            .Produces(StatusCodes.Status403Forbidden)
+            .WithTags("Carteira");
+
         // So em dev: liberar credito (gestao), ver saldo (dono ou gestao) e fechar semana (gestao).
         var ambiente = endpoints.ServiceProvider.GetRequiredService<IHostEnvironment>();
         if (!ambiente.IsDevelopment())
             return;
 
         endpoints.MapPost("/api/carteira/creditos", [Authorize(Roles = Perfis.Gestao)]
-            Results<Ok<SaldoResposta>, BadRequest<ErroCarteira>> (LiberarCreditoRequest req, WalletService carteira) =>
+            Results<Ok<SaldoResposta>, BadRequest<ErroCarteira>, ForbidHttpResult>
+            (LiberarCreditoRequest req, ClaimsPrincipal usuario, CreditoService creditos, WalletService carteira, TimeProvider relogio) =>
         {
             if (req.Valor <= 0m)
                 return TypedResults.BadRequest(new ErroCarteira("valor deve ser positivo"));
+            if (usuario.Ator() is not { } ator)
+                return TypedResults.Forbid();
 
-            var cliente = new ClientId(req.ClienteId);
-            carteira.LiberarCredito(cliente, new Money(req.Valor), $"credito:{req.IdLiberacao ?? Guid.NewGuid().ToString("N")}");
-            return TypedResults.Ok(new SaldoResposta(req.ClienteId, carteira.SaldoDisponivel(cliente).Amount));
+            // Credita e audita (CreditoLiberado) so se essa liberacao ainda nao existia.
+            creditos.Liberar(req.ClienteId, req.Valor, req.IdLiberacao ?? Guid.NewGuid().ToString("N"), ator, relogio.GetUtcNow());
+            return TypedResults.Ok(new SaldoResposta(req.ClienteId, carteira.SaldoDisponivel(new ClientId(req.ClienteId)).Amount));
         }).WithTags("Carteira (dev)");
 
         // Dono OU gestao: o Cliente so ve o proprio saldo (clientId da rota = clientId do token).
@@ -104,6 +153,20 @@ public sealed class CarteiraModule : IModule
                     : null,
                 r.NovoEstado.ToString()));
         }).WithTags("Carteira (dev)");
+    }
+
+    /// <summary>Sucesso: estado novo (com o bloqueio, para a gestao). Motivo faltando: 400. Transicao invalida: 409.</summary>
+    private static Results<Ok<ContaResposta>, BadRequest<ErroCarteira>, Conflict<ErroCarteira>, ForbidHttpResult> Responder(
+        Guid clienteId, ResultadoBloqueio r, BloqueioService bloqueios)
+    {
+        if (r.Recusa is MotivoRecusaBloqueio.MotivoObrigatorio)
+            return TypedResults.BadRequest(new ErroCarteira(r.Mensagem!));
+        if (r.Recusa is MotivoRecusaBloqueio.TransicaoInvalida)
+            return TypedResults.Conflict(new ErroCarteira(r.Mensagem!));
+
+        var s = bloqueios.Situacao(clienteId);
+        var bloqueio = s.UltimoBloqueio is { } b ? new BloqueioResposta(b.Em, b.Motivo, b.UsuarioId) : null;
+        return TypedResults.Ok(new ContaResposta(clienteId, s.Estado.ToString(), s.PodeApostar, bloqueio));
     }
 }
 

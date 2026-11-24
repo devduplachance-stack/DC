@@ -14,6 +14,7 @@ builder.Host.UseSerilog((ctx, cfg) => cfg
 var modules = new IModule[]
 {
     new DuplaChance.Identidade.IdentidadeModule(),
+    new DuplaChance.Auditoria.AuditoriaModule(),
     new DuplaChance.Ingestao.IngestaoModule(),
     new DuplaChance.Risco.RiscoModule(),
     new DuplaChance.Carteira.CarteiraModule(),

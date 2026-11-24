@@ -1,6 +1,9 @@
+using DuplaChance.Seguranca;
 using DuplaChance.Shared.Contracts;
 using DuplaChance.Shared.Domain;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace DuplaChance.Orquestrador;
 
@@ -23,19 +26,30 @@ public sealed class LiquidacaoService
 {
     private readonly OrquestradorDbContext _db;
     private readonly IWalletService _carteira;
+    private readonly IRegistroAuditoria? _auditoria;
+    private readonly ILogger _log;
 
-    public LiquidacaoService(OrquestradorDbContext db, IWalletService carteira)
+    /// <param name="auditoria">Trilha de auditoria. Sem ela (testes de regra), nada e auditado.</param>
+    public LiquidacaoService(
+        OrquestradorDbContext db, IWalletService carteira,
+        IRegistroAuditoria? auditoria = null, ILogger<LiquidacaoService>? log = null)
     {
         _db = db;
         _carteira = carteira;
+        _auditoria = auditoria;
+        _log = log ?? NullLogger<LiquidacaoService>.Instance;
     }
 
     /// <summary>
     /// Ganha so se TODAS as selecoes ganharam (na simples, a unica); qualquer selecao perdida
     /// perde o bilhete. Bilhete que nao esta Aberto: no-op, devolve o estado atual.
+    /// Com ator (acao de Gerente/Admin), a liquidacao feita agora vai para a auditoria; o no-op nao.
     /// </summary>
+    /// <param name="agora">Instante da liquidacao (pode ser retroativo): carimba bilhete e premio.</param>
+    /// <param name="auditadoEm">Quando a acao foi feita, para a auditoria. Padrao: o proprio "agora".</param>
     public LiquidacaoResultado LiquidarBilhete(
-        Guid bilheteId, IReadOnlyDictionary<SelectionId, SettlementResult> resultadoPorSelecao, DateTimeOffset agora)
+        Guid bilheteId, IReadOnlyDictionary<SelectionId, SettlementResult> resultadoPorSelecao, DateTimeOffset agora,
+        Ator? ator = null, DateTimeOffset? auditadoEm = null)
     {
         var bilhete = _db.Bilhetes.Include(b => b.Selecoes).FirstOrDefault(b => b.Id == bilheteId)
             ?? throw new KeyNotFoundException($"Bilhete {bilheteId} nao encontrado.");
@@ -76,7 +90,23 @@ public sealed class LiquidacaoService
         }
 
         _db.SaveChanges();
-        return Estado(bilhete, liquidou: true);
+        var liquidado = Estado(bilhete, liquidou: true);
+
+        if (ator is not null && _auditoria is not null)
+        {
+            _auditoria.RegistrarAposAcao(new EventoAuditoria(
+                AcaoAuditoria.BilheteLiquidado, ator, bilhete.ClientId, bilhete.Id,
+                new Dictionary<string, string?>
+                {
+                    ["resultado"] = liquidado.Status.ToString(),
+                    ["premioCreditado"] = DetalheAuditoria.Dinheiro(liquidado.PremioCreditado),
+                    ["selecoes"] = string.Join(", ", bilhete.Selecoes
+                        .Select(s => $"{s.SelectionId}={resultadoPorSelecao[new SelectionId(s.SelectionId)]}")),
+                    ["liquidadoEm"] = agora.ToString("O"),
+                },
+                auditadoEm ?? agora), _log);
+        }
+        return liquidado;
     }
 
     private static LiquidacaoResultado Estado(Bilhete b, bool liquidou) => new(
