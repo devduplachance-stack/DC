@@ -13,6 +13,7 @@ builder.Host.UseSerilog((ctx, cfg) => cfg
 // --- Modulos do monolito modular. Adicionar um modulo = adicionar uma linha aqui. ---
 var modules = new IModule[]
 {
+    new DuplaChance.Identidade.IdentidadeModule(),
     new DuplaChance.Ingestao.IngestaoModule(),
     new DuplaChance.Risco.RiscoModule(),
     new DuplaChance.Carteira.CarteiraModule(),
@@ -22,6 +23,11 @@ var modules = new IModule[]
 foreach (var m in modules)
     m.RegistrarServicos(builder.Services, builder.Configuration);
 
+// --- Autorizacao. A autenticacao JWT (AddAuthentication + JwtBearer) e registrada pelo modulo
+// Identidade, que tambem emite o token. Neste incremento NENHUM endpoint exige [Authorize]:
+// os endpoints de dev continuam abertos. ---
+builder.Services.AddAuthorization();
+
 builder.Services.AddEndpointsApiExplorer();
 builder.Services.AddSwaggerGen(c =>
 {
@@ -29,6 +35,26 @@ builder.Services.AddSwaggerGen(c =>
     c.SupportNonNullableReferenceTypes();
     c.UseAllOfToExtendReferenceSchemas();
     c.SchemaFilter<DuplaChance.Api.NulabilidadeNoSchema>();
+
+    // Botao "Authorize" no Swagger: cole o token devolvido por POST /api/identidade/login.
+    c.AddSecurityDefinition("Bearer", new Microsoft.OpenApi.Models.OpenApiSecurityScheme
+    {
+        Type = Microsoft.OpenApi.Models.SecuritySchemeType.Http,
+        Scheme = "bearer",
+        BearerFormat = "JWT",
+        Description = "Token JWT de POST /api/identidade/login (sem o prefixo Bearer).",
+    });
+    c.AddSecurityRequirement(new Microsoft.OpenApi.Models.OpenApiSecurityRequirement
+    {
+        [new Microsoft.OpenApi.Models.OpenApiSecurityScheme
+        {
+            Reference = new Microsoft.OpenApi.Models.OpenApiReference
+            {
+                Type = Microsoft.OpenApi.Models.ReferenceType.SecurityScheme,
+                Id = "Bearer",
+            },
+        }] = Array.Empty<string>(),
+    });
 });
 
 // --- CORS so em dev: o frontend Next.js (dupla-chance-web) roda em outra porta. ---
@@ -69,6 +95,9 @@ if (app.Environment.IsDevelopment())
     app.UseSwagger();
     app.UseSwaggerUI();
 }
+
+app.UseAuthentication();
+app.UseAuthorization();
 
 app.MapHealthChecks("/health");
 app.MapGet("/", () => Results.Ok(new { app = "Dupla Chance API", status = "ok", ambiente = "teste" }));

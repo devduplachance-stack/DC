@@ -6,5 +6,6 @@
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\\..\\DuplaChance.Shared\\DuplaChance.Shared.csproj" />
+    <ProjectReference Include="..\..\DuplaChance.Seguranca\DuplaChance.Seguranca.csproj" />
   </ItemGroup>
 </Project>

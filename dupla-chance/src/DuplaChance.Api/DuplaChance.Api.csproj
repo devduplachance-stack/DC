@@ -10,6 +10,7 @@
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\DuplaChance.Shared\DuplaChance.Shared.csproj" />
+    <ProjectReference Include="..\Modules\DuplaChance.Identidade\DuplaChance.Identidade.csproj" />
     <ProjectReference Include="..\Modules\DuplaChance.Ingestao\DuplaChance.Ingestao.csproj" />
     <ProjectReference Include="..\Modules\DuplaChance.Risco\DuplaChance.Risco.csproj" />
     <ProjectReference Include="..\Modules\DuplaChance.Carteira\DuplaChance.Carteira.csproj" />

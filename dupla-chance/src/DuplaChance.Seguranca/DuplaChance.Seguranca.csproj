@@ -1,0 +1,10 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    Bloco comum de autorizacao: nomes das claims do token, perfis e a regra "dono OU gestao".
+    Fica fora do DuplaChance.Shared (contratos congelados) e sem dependencia de modulo nenhum,
+    para Identidade (que emite o token) e os demais modulos (que o leem) concordarem nos nomes.
+  -->
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+  </ItemGroup>
+</Project>

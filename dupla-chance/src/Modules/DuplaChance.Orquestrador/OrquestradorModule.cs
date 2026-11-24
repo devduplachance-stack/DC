@@ -1,6 +1,9 @@
+using System.Security.Claims;
+using DuplaChance.Seguranca;
 using DuplaChance.Shared.Contracts;
 using DuplaChance.Shared.Domain;
 using DuplaChance.Shared.Modules;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.HttpResults;
@@ -35,17 +38,22 @@ public sealed class OrquestradorModule : IModule
 
     public void MapearEndpoints(IEndpointRouteBuilder endpoints)
     {
-        endpoints.MapPost("/api/apostas",
-            Results<Ok<ApostaResposta>, UnprocessableEntity<ApostaResposta>, BadRequest<ErroOrquestrador>>
-            (ApostaRequest req, IBetAcceptanceService servico) =>
+        // So Cliente aposta, e sempre na propria carteira: o cliente vem da claim do token.
+        // O ClienteId do corpo e ignorado (campo vestigial do DTO).
+        endpoints.MapPost("/api/apostas", [Authorize(Roles = Perfis.Cliente)]
+            Results<Ok<ApostaResposta>, UnprocessableEntity<ApostaResposta>, BadRequest<ErroOrquestrador>, ForbidHttpResult>
+            (ApostaRequest req, ClaimsPrincipal usuario, IBetAcceptanceService servico) =>
         {
+            if (usuario.ClientIdDoToken() is not { } clienteId)
+                return TypedResults.Forbid(); // token de Cliente sem clientId: nao da para saber de quem e a aposta
+
             if (!Enum.TryParse<BetType>(req.Tipo, ignoreCase: true, out var tipo) || !Enum.IsDefined(tipo))
                 return TypedResults.BadRequest(new ErroOrquestrador("tipo de aposta inválido (use Simples ou Multipla)"));
             if (req.Selecoes is null || req.Selecoes.Count == 0)
                 return TypedResults.BadRequest(new ErroOrquestrador("informe ao menos uma seleção"));
 
             var aposta = new BetSlipInput(
-                new ClientId(req.ClienteId),
+                new ClientId(clienteId),
                 tipo,
                 req.Selecoes.Select(s => new BetSelectionInput(
                     new FixtureId(s.Evento), new MarketId(s.Mercado), new SelectionId(s.Selecao),
@@ -65,17 +73,26 @@ public sealed class OrquestradorModule : IModule
             return r.Status == PlacementStatus.Recusada ? TypedResults.UnprocessableEntity(corpo) : TypedResults.Ok(corpo);
         }).WithTags("Apostas");
 
-        // ---- So em dev, sem autenticacao ----
+        // ---- So em dev ----
         // Em producao a liquidacao nao e chamada a mao: vira o fluxo do gerente no back-office
-        // (com autenticacao e auditoria) e a apuracao automatica pelos resultados do feed.
+        // (com auditoria) e a apuracao automatica pelos resultados do feed.
         var ambiente = endpoints.ServiceProvider.GetRequiredService<IHostEnvironment>();
         if (!ambiente.IsDevelopment())
             return;
 
+        // Gerente/Admin: qualquer cliente (clienteId opcional). Cliente: so os proprios, qualquer que
+        // seja o clienteId pedido.
         endpoints.MapGet("/api/bilhetes",
-            Results<Ok<List<BilheteResposta>>, BadRequest<ErroOrquestrador>> (string? status, OrquestradorDbContext db) =>
+            Results<Ok<List<BilheteResposta>>, BadRequest<ErroOrquestrador>, ForbidHttpResult>
+            (string? status, Guid? clienteId, ClaimsPrincipal usuario, OrquestradorDbContext db) =>
         {
+            var acesso = usuario.FiltroDeCliente(clienteId);
+            if (!acesso.Permitido)
+                return TypedResults.Forbid();
+
             var consulta = db.Bilhetes.AsNoTracking().Include(b => b.Selecoes).AsQueryable();
+            if (acesso.ClienteId is { } cliente)
+                consulta = consulta.Where(b => b.ClientId == cliente);
             if (!string.IsNullOrWhiteSpace(status))
             {
                 if (!Enum.TryParse<StatusBilhete>(status, ignoreCase: true, out var filtro) || !Enum.IsDefined(filtro))
@@ -96,9 +113,9 @@ public sealed class OrquestradorModule : IModule
                 b.LiquidadoEm,
                 b.Selecoes.Select(s => new BilheteSelecaoResposta(s.SelectionId, s.MarketId, s.FixtureId, s.Odd)).ToList()))
                 .ToList());
-        }).WithTags("Bilhetes (dev)");
+        }).RequireAuthorization().WithTags("Bilhetes (dev)");
 
-        endpoints.MapPost("/api/bilhetes/{bilheteId:guid}/liquidar",
+        endpoints.MapPost("/api/bilhetes/{bilheteId:guid}/liquidar", [Authorize(Roles = Perfis.Gestao)]
             Results<Ok<LiquidacaoResposta>, NotFound<ErroOrquestrador>, BadRequest<ErroOrquestrador>>
             (Guid bilheteId, LiquidarRequest req, LiquidacaoService liquidacao, TimeProvider relogio) =>
         {
@@ -137,7 +154,10 @@ public sealed class OrquestradorModule : IModule
 /// </summary>
 public sealed record LiquidarRequest(Dictionary<string, string>? Resultados, DateTimeOffset? LiquidadoEm);
 
-/// <summary>Corpo do POST /api/apostas.</summary>
+/// <summary>
+/// Corpo do POST /api/apostas. ClienteId e IGNORADO: o cliente vem da claim do token. O campo fica
+/// so por compatibilidade com quem ainda o envia.
+/// </summary>
 public sealed record ApostaRequest(
     string? RequestId,
     Guid ClienteId,

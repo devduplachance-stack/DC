@@ -1,6 +1,9 @@
+using System.Security.Claims;
+using DuplaChance.Seguranca;
 using DuplaChance.Shared.Contracts;
 using DuplaChance.Shared.Domain;
 using DuplaChance.Shared.Modules;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.HttpResults;
@@ -39,13 +42,12 @@ public sealed class CarteiraModule : IModule
         endpoints.MapGet("/api/carteira/status", () => Results.Ok(new { modulo = "Carteira", estado = "stub" }))
                  .WithTags("Carteira");
 
-        // So em dev, sem autenticacao: liberar credito e ver saldo para testar a aposta no Swagger.
-        // O fluxo real de liberacao pelo gerente (back-office) ainda nao existe.
+        // So em dev: liberar credito (gestao), ver saldo (dono ou gestao) e fechar semana (gestao).
         var ambiente = endpoints.ServiceProvider.GetRequiredService<IHostEnvironment>();
         if (!ambiente.IsDevelopment())
             return;
 
-        endpoints.MapPost("/api/carteira/creditos",
+        endpoints.MapPost("/api/carteira/creditos", [Authorize(Roles = Perfis.Gestao)]
             Results<Ok<SaldoResposta>, BadRequest<ErroCarteira>> (LiberarCreditoRequest req, WalletService carteira) =>
         {
             if (req.Valor <= 0m)
@@ -56,13 +58,18 @@ public sealed class CarteiraModule : IModule
             return TypedResults.Ok(new SaldoResposta(req.ClienteId, carteira.SaldoDisponivel(cliente).Amount));
         }).WithTags("Carteira (dev)");
 
-        endpoints.MapGet("/api/carteira/{clienteId:guid}/saldo", Ok<SaldoResposta> (Guid clienteId, IWalletService carteira)
-            => TypedResults.Ok(new SaldoResposta(clienteId, carteira.SaldoDisponivel(new ClientId(clienteId)).Amount)))
+        // Dono OU gestao: o Cliente so ve o proprio saldo (clientId da rota = clientId do token).
+        endpoints.MapGet("/api/carteira/{clienteId:guid}/saldo",
+            Results<Ok<SaldoResposta>, ForbidHttpResult> (Guid clienteId, ClaimsPrincipal usuario, IWalletService carteira)
+                => usuario.PodeAcessarCliente(clienteId)
+                    ? TypedResults.Ok(new SaldoResposta(clienteId, carteira.SaldoDisponivel(new ClientId(clienteId)).Amount))
+                    : TypedResults.Forbid())
+            .RequireAuthorization()
             .WithTags("Carteira (dev)");
 
         // Em producao o fechamento nao e chamado a mao: vira um job agendado (domingo 23:59 de
         // Brasilia, para todos os clientes), com o resultado acompanhado pelo gerente no back-office.
-        endpoints.MapPost("/api/fechamento",
+        endpoints.MapPost("/api/fechamento", [Authorize(Roles = Perfis.Gestao)]
             Results<Ok<FechamentoResposta>, BadRequest<ErroCarteira>> (FecharSemanaRequest req, FechamentoService fechamento, TimeProvider relogio) =>
         {
             // Sem datas, fecha o que existe ate agora. (O job de producao usa SemanaCorrente.)

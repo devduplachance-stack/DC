@@ -1,5 +1,7 @@
+using DuplaChance.Seguranca;
 using DuplaChance.Shared.Contracts;
 using DuplaChance.Shared.Modules;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
@@ -21,6 +23,8 @@ public sealed class RiscoModule : IModule
     public void MapearEndpoints(IEndpointRouteBuilder endpoints)
     {
         endpoints.MapGet("/api/risco/parametros", (Microsoft.Extensions.Options.IOptions<ParametrosRisco> p)
-            => Results.Ok(p.Value)).WithTags("Risco");
+            => Results.Ok(p.Value))
+            .RequireAuthorization(new AuthorizeAttribute { Roles = Perfis.Gestao })
+            .WithTags("Risco");
     }
 }

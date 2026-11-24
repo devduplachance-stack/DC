@@ -1,5 +1,7 @@
+using DuplaChance.Seguranca;
 using DuplaChance.Shared.Contracts;
 using DuplaChance.Shared.Modules;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.HttpResults;
@@ -45,6 +47,7 @@ public sealed class IngestaoModule : IModule
             });
         }).WithTags("Ingestao");
 
+        // Qualquer perfil logado: o cliente precisa ver as odds para apostar.
         endpoints.MapGet("/api/ingestao/precos", Ok<List<PrecosJogoResposta>> (PriceBook book) =>
             TypedResults.Ok(book.Listar().Select(j => new PrecosJogoResposta(
                 j.Jogo.Id.Value,
@@ -62,14 +65,17 @@ public sealed class IngestaoModule : IModule
                         s.Preco?.Odd,
                         s.Preco?.Estado.ToString(),
                         s.Preco?.Version)).ToList())).ToList())).ToList()))
+            .RequireAuthorization()
             .WithTags("Ingestao");
 
-        // Refazer o seed: so em dev (sem autenticacao ainda).
+        // Refazer o seed: so em dev, so gestao.
         var ambiente = endpoints.ServiceProvider.GetRequiredService<IHostEnvironment>();
         if (ambiente.IsDevelopment())
         {
             endpoints.MapPost("/api/ingestao/atualizar", async (AtualizadorPrecos atualizador, CancellationToken ct)
-                => Results.Ok(await atualizador.AtualizarPrecosAsync(ct))).WithTags("Ingestao");
+                => Results.Ok(await atualizador.AtualizarPrecosAsync(ct)))
+                .RequireAuthorization(new AuthorizeAttribute { Roles = Perfis.Gestao })
+                .WithTags("Ingestao");
         }
     }
 }
