@@ -3,6 +3,7 @@ using DuplaChance.Shared.Domain;
 using DuplaChance.Shared.Modules;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Http.HttpResults;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
@@ -34,12 +35,14 @@ public sealed class OrquestradorModule : IModule
 
     public void MapearEndpoints(IEndpointRouteBuilder endpoints)
     {
-        endpoints.MapPost("/api/apostas", (ApostaRequest req, IBetAcceptanceService servico) =>
+        endpoints.MapPost("/api/apostas",
+            Results<Ok<ApostaResposta>, UnprocessableEntity<ApostaResposta>, BadRequest<ErroOrquestrador>>
+            (ApostaRequest req, IBetAcceptanceService servico) =>
         {
             if (!Enum.TryParse<BetType>(req.Tipo, ignoreCase: true, out var tipo) || !Enum.IsDefined(tipo))
-                return Results.BadRequest(new { motivo = "tipo de aposta inválido (use Simples ou Multipla)" });
+                return TypedResults.BadRequest(new ErroOrquestrador("tipo de aposta inválido (use Simples ou Multipla)"));
             if (req.Selecoes is null || req.Selecoes.Count == 0)
-                return Results.BadRequest(new { motivo = "informe ao menos uma seleção" });
+                return TypedResults.BadRequest(new ErroOrquestrador("informe ao menos uma seleção"));
 
             var aposta = new BetSlipInput(
                 new ClientId(req.ClienteId),
@@ -52,16 +55,14 @@ public sealed class OrquestradorModule : IModule
 
             var r = servico.Apostar(aposta);
 
-            var corpo = new
-            {
-                status = r.Status.ToString(),
-                bilheteId = r.BetId?.Value,
-                oddTotal = r.OddTotal,
-                premioPotencial = r.RetornoPossivel?.Amount,
-                mesaDeRisco = r.Status == PlacementStatus.EnviadaParaDescarrego,
-                motivo = r.Motivo,
-            };
-            return r.Status == PlacementStatus.Recusada ? Results.UnprocessableEntity(corpo) : Results.Ok(corpo);
+            var corpo = new ApostaResposta(
+                r.Status.ToString(),
+                r.BetId?.Value,
+                r.OddTotal,
+                r.RetornoPossivel?.Amount,
+                r.Status == PlacementStatus.EnviadaParaDescarrego,
+                r.Motivo);
+            return r.Status == PlacementStatus.Recusada ? TypedResults.UnprocessableEntity(corpo) : TypedResults.Ok(corpo);
         }).WithTags("Apostas");
 
         // ---- So em dev, sem autenticacao ----
@@ -71,71 +72,60 @@ public sealed class OrquestradorModule : IModule
         if (!ambiente.IsDevelopment())
             return;
 
-        endpoints.MapGet("/api/bilhetes", (string? status, OrquestradorDbContext db) =>
+        endpoints.MapGet("/api/bilhetes",
+            Results<Ok<List<BilheteResposta>>, BadRequest<ErroOrquestrador>> (string? status, OrquestradorDbContext db) =>
         {
             var consulta = db.Bilhetes.AsNoTracking().Include(b => b.Selecoes).AsQueryable();
             if (!string.IsNullOrWhiteSpace(status))
             {
                 if (!Enum.TryParse<StatusBilhete>(status, ignoreCase: true, out var filtro) || !Enum.IsDefined(filtro))
-                    return Results.BadRequest(new { motivo = "status inválido (use Aberto, Ganho ou Perdido)" });
+                    return TypedResults.BadRequest(new ErroOrquestrador("status inválido (use Aberto, Ganho ou Perdido)"));
                 consulta = consulta.Where(b => b.Status == filtro);
             }
 
-            return Results.Ok(consulta.ToList().OrderBy(b => b.CriadoEm).Select(b => new
-            {
-                id = b.Id,
-                clienteId = b.ClientId,
-                tipo = b.Tipo.ToString(),
-                valor = b.Valor,
-                oddTotal = b.OddTotal,
-                premioPotencial = b.PremioPotencial,
-                status = b.Status.ToString(),
-                mesaDeRisco = b.MesaDeRisco,
-                criadoEm = b.CriadoEm,
-                liquidadoEm = b.LiquidadoEm,
-                selecoes = b.Selecoes.Select(s => new
-                {
-                    selecao = s.SelectionId,
-                    mercado = s.MarketId,
-                    jogo = s.FixtureId,
-                    odd = s.Odd,
-                }),
-            }));
+            return TypedResults.Ok(consulta.ToList().OrderBy(b => b.CriadoEm).Select(b => new BilheteResposta(
+                b.Id,
+                b.ClientId,
+                b.Tipo.ToString(),
+                b.Valor,
+                b.OddTotal,
+                b.PremioPotencial,
+                b.Status.ToString(),
+                b.MesaDeRisco,
+                b.CriadoEm,
+                b.LiquidadoEm,
+                b.Selecoes.Select(s => new BilheteSelecaoResposta(s.SelectionId, s.MarketId, s.FixtureId, s.Odd)).ToList()))
+                .ToList());
         }).WithTags("Bilhetes (dev)");
 
         endpoints.MapPost("/api/bilhetes/{bilheteId:guid}/liquidar",
+            Results<Ok<LiquidacaoResposta>, NotFound<ErroOrquestrador>, BadRequest<ErroOrquestrador>>
             (Guid bilheteId, LiquidarRequest req, LiquidacaoService liquidacao, TimeProvider relogio) =>
         {
             if (req.Resultados is null || req.Resultados.Count == 0)
-                return Results.BadRequest(new { motivo = "informe o resultado de cada seleção (Won ou Lost)" });
+                return TypedResults.BadRequest(new ErroOrquestrador("informe o resultado de cada seleção (Won ou Lost)"));
 
             var resultados = new Dictionary<SelectionId, SettlementResult>();
             foreach (var (selecao, valor) in req.Resultados)
             {
                 if (!Enum.TryParse<SettlementResult>(valor, ignoreCase: true, out var resultado) || !Enum.IsDefined(resultado))
-                    return Results.BadRequest(new { motivo = $"resultado inválido para {selecao}: use Won ou Lost" });
+                    return TypedResults.BadRequest(new ErroOrquestrador($"resultado inválido para {selecao}: use Won ou Lost"));
                 resultados[new SelectionId(selecao)] = resultado;
             }
 
             try
             {
                 var r = liquidacao.LiquidarBilhete(bilheteId, resultados, req.LiquidadoEm ?? relogio.GetUtcNow());
-                return Results.Ok(new
-                {
-                    bilheteId = r.BilheteId,
-                    liquidou = r.Liquidou,
-                    status = r.Status.ToString(),
-                    premioCreditado = r.PremioCreditado,
-                    liquidadoEm = r.LiquidadoEm,
-                });
+                return TypedResults.Ok(new LiquidacaoResposta(
+                    r.BilheteId, r.Liquidou, r.Status.ToString(), r.PremioCreditado, r.LiquidadoEm));
             }
             catch (KeyNotFoundException)
             {
-                return Results.NotFound(new { motivo = "bilhete não encontrado" });
+                return TypedResults.NotFound(new ErroOrquestrador("bilhete não encontrado"));
             }
             catch (Exception ex) when (ex is ArgumentException or NotSupportedException)
             {
-                return Results.BadRequest(new { motivo = ex.Message });
+                return TypedResults.BadRequest(new ErroOrquestrador(ex.Message));
             }
         }).WithTags("Bilhetes (dev)");
     }

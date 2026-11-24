@@ -3,6 +3,7 @@ using DuplaChance.Shared.Domain;
 using DuplaChance.Shared.Modules;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Http.HttpResults;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
@@ -44,23 +45,25 @@ public sealed class CarteiraModule : IModule
         if (!ambiente.IsDevelopment())
             return;
 
-        endpoints.MapPost("/api/carteira/creditos", (LiberarCreditoRequest req, WalletService carteira) =>
+        endpoints.MapPost("/api/carteira/creditos",
+            Results<Ok<SaldoResposta>, BadRequest<ErroCarteira>> (LiberarCreditoRequest req, WalletService carteira) =>
         {
             if (req.Valor <= 0m)
-                return Results.BadRequest(new { motivo = "valor deve ser positivo" });
+                return TypedResults.BadRequest(new ErroCarteira("valor deve ser positivo"));
 
             var cliente = new ClientId(req.ClienteId);
             carteira.LiberarCredito(cliente, new Money(req.Valor), $"credito:{req.IdLiberacao ?? Guid.NewGuid().ToString("N")}");
-            return Results.Ok(new { clienteId = req.ClienteId, saldo = carteira.SaldoDisponivel(cliente).Amount });
+            return TypedResults.Ok(new SaldoResposta(req.ClienteId, carteira.SaldoDisponivel(cliente).Amount));
         }).WithTags("Carteira (dev)");
 
-        endpoints.MapGet("/api/carteira/{clienteId:guid}/saldo", (Guid clienteId, IWalletService carteira)
-            => Results.Ok(new { clienteId, saldo = carteira.SaldoDisponivel(new ClientId(clienteId)).Amount }))
+        endpoints.MapGet("/api/carteira/{clienteId:guid}/saldo", Ok<SaldoResposta> (Guid clienteId, IWalletService carteira)
+            => TypedResults.Ok(new SaldoResposta(clienteId, carteira.SaldoDisponivel(new ClientId(clienteId)).Amount)))
             .WithTags("Carteira (dev)");
 
         // Em producao o fechamento nao e chamado a mao: vira um job agendado (domingo 23:59 de
         // Brasilia, para todos os clientes), com o resultado acompanhado pelo gerente no back-office.
-        endpoints.MapPost("/api/fechamento", (FecharSemanaRequest req, FechamentoService fechamento, TimeProvider relogio) =>
+        endpoints.MapPost("/api/fechamento",
+            Results<Ok<FechamentoResposta>, BadRequest<ErroCarteira>> (FecharSemanaRequest req, FechamentoService fechamento, TimeProvider relogio) =>
         {
             // Sem datas, fecha o que existe ate agora. (O job de producao usa SemanaCorrente.)
             var agora = relogio.GetUtcNow();
@@ -74,27 +77,25 @@ public sealed class CarteiraModule : IModule
             var inicio = req.InicioSemana
                 ?? (ultimoCorte is { } u && u > corte.AddDays(-7) && u < corte ? u : corte.AddDays(-7));
             if (inicio >= corte)
-                return Results.BadRequest(new { motivo = "inicioSemana deve ser anterior ao corte" });
+                return TypedResults.BadRequest(new ErroCarteira("inicioSemana deve ser anterior ao corte"));
 
             var r = fechamento.FecharSemana(cliente, inicio, corte);
-            return Results.Ok(new
-            {
-                clienteId = req.ClienteId,
-                inicioSemana = inicio,
+            return TypedResults.Ok(new FechamentoResposta(
+                req.ClienteId,
+                inicio,
                 corte,
-                aviso = corte > agora
+                corte > agora
                     ? "corte no futuro: o que acontecer até ele não entra, e este corte não pode ser fechado de novo"
                     : null,
-                fechou = r.Fechou,
-                resultadoSemana = r.ResultadoSemana,
-                aPagar = r.APagar,
-                somaAbertos = r.SomaAbertos,
-                saldoAposCorte = r.SaldoAposCorte,
-                pendencia = r.PendenciaCriada is { } p
-                    ? new { id = p.Id, valor = p.Valor, criadaEm = p.CriadaEm, prazo = p.Prazo, status = p.Status.ToString() }
+                r.Fechou,
+                r.ResultadoSemana,
+                r.APagar,
+                r.SomaAbertos,
+                r.SaldoAposCorte,
+                r.PendenciaCriada is { } p
+                    ? new PendenciaResposta(p.Id, p.Valor, p.CriadaEm, p.Prazo, p.Status.ToString())
                     : null,
-                novoEstado = r.NovoEstado.ToString(),
-            });
+                r.NovoEstado.ToString()));
         }).WithTags("Carteira (dev)");
     }
 }

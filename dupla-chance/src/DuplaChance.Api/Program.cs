@@ -23,7 +23,13 @@ foreach (var m in modules)
     m.RegistrarServicos(builder.Services, builder.Configuration);
 
 builder.Services.AddEndpointsApiExplorer();
-builder.Services.AddSwaggerGen();
+builder.Services.AddSwaggerGen(c =>
+{
+    // Nulabilidade do C# no schema: string? vira nullable, o resto vira obrigatorio.
+    c.SupportNonNullableReferenceTypes();
+    c.UseAllOfToExtendReferenceSchemas();
+    c.SchemaFilter<DuplaChance.Api.NulabilidadeNoSchema>();
+});
 
 // --- CORS so em dev: o frontend Next.js (dupla-chance-web) roda em outra porta. ---
 // Em producao, liberar so a origem real do site (configuracao, nunca "*").

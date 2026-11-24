@@ -2,6 +2,7 @@ using DuplaChance.Shared.Contracts;
 using DuplaChance.Shared.Modules;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Http.HttpResults;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -44,28 +45,24 @@ public sealed class IngestaoModule : IModule
             });
         }).WithTags("Ingestao");
 
-        endpoints.MapGet("/api/ingestao/precos", (PriceBook book) => Results.Ok(book.Listar().Select(j => new
-        {
-            jogo = j.Jogo.Id.Value,
-            j.Jogo.Mandante,
-            j.Jogo.Visitante,
-            j.Jogo.Inicio,
-            status = j.Jogo.Status.ToString(),
-            mercados = j.Mercados.Select(m => new
-            {
-                mercado = m.Mercado.Id.Value,
-                m.Mercado.Nome,
-                m.Aberto,
-                selecoes = m.Selecoes.Select(s => new
-                {
-                    selecao = s.Selecao.Id.Value,
-                    s.Selecao.Rotulo,
-                    odd = s.Preco?.Odd,
-                    estado = s.Preco?.Estado.ToString(),
-                    versao = s.Preco?.Version,
-                }),
-            }),
-        }))).WithTags("Ingestao");
+        endpoints.MapGet("/api/ingestao/precos", Ok<List<PrecosJogoResposta>> (PriceBook book) =>
+            TypedResults.Ok(book.Listar().Select(j => new PrecosJogoResposta(
+                j.Jogo.Id.Value,
+                j.Jogo.Mandante,
+                j.Jogo.Visitante,
+                j.Jogo.Inicio,
+                j.Jogo.Status.ToString(),
+                j.Mercados.Select(m => new PrecosMercadoResposta(
+                    m.Mercado.Id.Value,
+                    m.Mercado.Nome,
+                    m.Aberto,
+                    m.Selecoes.Select(s => new PrecosSelecaoResposta(
+                        s.Selecao.Id.Value,
+                        s.Selecao.Rotulo,
+                        s.Preco?.Odd,
+                        s.Preco?.Estado.ToString(),
+                        s.Preco?.Version)).ToList())).ToList())).ToList()))
+            .WithTags("Ingestao");
 
         // Refazer o seed: so em dev (sem autenticacao ainda).
         var ambiente = endpoints.ServiceProvider.GetRequiredService<IHostEnvironment>();
