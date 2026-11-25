@@ -33,6 +33,10 @@ namespace DuplaChance.Auditoria.Migrations
                     b.Property<int>("Acao")
                         .HasColumnType("integer");
 
+                    b.Property<string>("AtorEmail")
+                        .HasMaxLength(254)
+                        .HasColumnType("character varying(254)");
+
                     b.Property<string>("AtorPerfil")
                         .IsRequired()
                         .HasMaxLength(20)

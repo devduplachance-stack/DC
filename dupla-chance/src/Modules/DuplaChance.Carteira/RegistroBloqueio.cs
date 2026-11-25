@@ -14,12 +14,13 @@ public sealed class RegistroBloqueio
 
     public RegistroBloqueio(
         Guid clientId, AcaoBloqueio acao, string? motivo, Guid usuarioId,
-        EstadoConta estadoAnterior, DateTimeOffset em)
+        EstadoConta estadoAnterior, DateTimeOffset em, string? usuarioEmail = null)
     {
         ClientId = clientId;
         Acao = acao;
         Motivo = motivo;
         UsuarioId = usuarioId;
+        UsuarioEmail = usuarioEmail;
         EstadoAnterior = estadoAnterior;
         Em = em;
     }
@@ -31,6 +32,8 @@ public sealed class RegistroBloqueio
     public string? Motivo { get; private set; }
     /// <summary>Quem fez (usuarioId do token do Gerente/Admin).</summary>
     public Guid UsuarioId { get; private set; }
+    /// <summary>E-mail de quem fez, no momento da acao. Null em registros antigos ou token sem a claim.</summary>
+    public string? UsuarioEmail { get; private set; }
     /// <summary>Estado da conta antes da acao (Ativa ou Pendente no bloqueio; Bloqueada no desbloqueio).</summary>
     public EstadoConta EstadoAnterior { get; private set; }
     public DateTimeOffset Em { get; private set; }

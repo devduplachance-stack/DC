@@ -48,6 +48,7 @@ public sealed class CarteiraDbContext : DbContext
         r.ToTable("registro_bloqueio");
         r.HasKey(x => x.Id);
         r.Property(x => x.Motivo).HasMaxLength(BloqueioService.TamanhoMaximoMotivo);
+        r.Property(x => x.UsuarioEmail).HasMaxLength(Seguranca.Ator.TamanhoMaximoEmail);
         r.HasIndex(x => x.ClientId);
     }
 }

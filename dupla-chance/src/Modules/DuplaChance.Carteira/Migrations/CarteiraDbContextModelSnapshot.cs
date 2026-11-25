@@ -160,6 +160,10 @@ namespace DuplaChance.Carteira.Migrations
                         .HasMaxLength(500)
                         .HasColumnType("character varying(500)");
 
+                    b.Property<string>("UsuarioEmail")
+                        .HasMaxLength(254)
+                        .HasColumnType("character varying(254)");
+
                     b.Property<Guid>("UsuarioId")
                         .HasColumnType("uuid");
 

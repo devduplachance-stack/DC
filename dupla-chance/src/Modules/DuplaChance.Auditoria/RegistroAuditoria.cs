@@ -18,6 +18,7 @@ public sealed class RegistroAuditoria
         Acao = e.Acao;
         AtorUsuarioId = e.Ator.UsuarioId;
         AtorPerfil = e.Ator.Perfil;
+        AtorEmail = e.Ator.Email;
         ClienteId = e.ClienteId;
         BilheteId = e.BilheteId;
         Detalhes = JsonSerializer.Serialize(e.Detalhes, Json);
@@ -29,6 +30,8 @@ public sealed class RegistroAuditoria
     public AcaoAuditoria Acao { get; private set; }
     public Guid AtorUsuarioId { get; private set; }
     public string AtorPerfil { get; private set; } = null!;
+    /// <summary>E-mail do ator no momento da acao. Null em registros antigos ou token sem a claim.</summary>
+    public string? AtorEmail { get; private set; }
     public Guid? ClienteId { get; private set; }
     public Guid? BilheteId { get; private set; }
     /// <summary>JSON de um objeto chave -> texto.</summary>

@@ -13,8 +13,15 @@ public enum AcaoAuditoria
     ContaDesbloqueada = 4,
 }
 
-/// <summary>Quem fez a acao: o usuario do token e o perfil dele naquele momento.</summary>
-public sealed record Ator(Guid UsuarioId, string Perfil);
+/// <summary>
+/// Quem fez a acao: o usuario do token, o perfil e o e-mail dele naquele momento. Email e opcional
+/// (token sem a claim): as telas caem de volta para o UsuarioId.
+/// </summary>
+public sealed record Ator(Guid UsuarioId, string Perfil, string? Email = null)
+{
+    /// <summary>Tamanho maximo do e-mail gravado (o mesmo do Login da Identidade).</summary>
+    public const int TamanhoMaximoEmail = 254;
+}
 
 /// <summary>
 /// Um evento da trilha de auditoria. Alvo: o cliente afetado e, quando houver, o bilhete.
@@ -40,10 +47,18 @@ public interface IRegistroAuditoria
 
 public static class AtorDoToken
 {
-    /// <summary>Ator a partir do token (sub + perfil). Sem um dos dois: null.</summary>
+    /// <summary>
+    /// Ator a partir do token (sub + perfil, e o e-mail da claim "email" quando houver). Sem sub ou
+    /// perfil: null. Sem e-mail (ou em branco): Email null, o Ator continua valido.
+    /// </summary>
     public static Ator? Ator(this ClaimsPrincipal usuario)
         => usuario.UsuarioIdDoToken() is { } id && usuario.FindFirst(ClaimsDuplaChance.Perfil)?.Value is { Length: > 0 } perfil
-            ? new Ator(id, perfil)
+            ? new Ator(id, perfil, EmailDoToken(usuario))
+            : null;
+
+    private static string? EmailDoToken(ClaimsPrincipal usuario)
+        => usuario.FindFirst(ClaimsDuplaChance.Email)?.Value?.Trim() is { Length: > 0 and <= Seguranca.Ator.TamanhoMaximoEmail } email
+            ? email
             : null;
 }
 
@@ -71,8 +86,8 @@ public static class RegistroAuditoriaExtensions
         catch (Exception ex)
         {
             log.LogCritical(
-                ex, "AUDITORIA NAO GRAVADA: {Acao} por {Usuario} ({Perfil}) cliente {Cliente} bilhete {Bilhete} em {Em} detalhes {@Detalhes}",
-                evento.Acao, evento.Ator.UsuarioId, evento.Ator.Perfil, evento.ClienteId, evento.BilheteId, evento.Em, evento.Detalhes);
+                ex, "AUDITORIA NAO GRAVADA: {Acao} por {Usuario} {Email} ({Perfil}) cliente {Cliente} bilhete {Bilhete} em {Em} detalhes {@Detalhes}",
+                evento.Acao, evento.Ator.UsuarioId, evento.Ator.Email, evento.Ator.Perfil, evento.ClienteId, evento.BilheteId, evento.Em, evento.Detalhes);
         }
     }
 }

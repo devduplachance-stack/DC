@@ -1,3 +1,4 @@
+using DuplaChance.Seguranca;
 using Microsoft.EntityFrameworkCore;
 
 namespace DuplaChance.Auditoria;
@@ -14,6 +15,7 @@ public sealed class AuditoriaDbContext : DbContext
         r.ToTable(NomeTabela);
         r.HasKey(x => x.Id);
         r.Property(x => x.AtorPerfil).HasMaxLength(20).IsRequired();
+        r.Property(x => x.AtorEmail).HasMaxLength(Ator.TamanhoMaximoEmail);
         r.Property(x => x.Detalhes).IsRequired();
         r.HasIndex(x => x.Em);
         r.HasIndex(x => x.ClienteId);

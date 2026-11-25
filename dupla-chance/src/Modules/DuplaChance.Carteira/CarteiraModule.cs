@@ -56,9 +56,7 @@ public sealed class CarteiraModule : IModule
 
             var s = bloqueios.Situacao(clienteId);
             var gestao = usuario.EhGestao();
-            var bloqueio = s.UltimoBloqueio is { } b
-                ? new BloqueioResposta(b.Em, gestao ? b.Motivo : null, gestao ? b.UsuarioId : null)
-                : null;
+            var bloqueio = s.UltimoBloqueio is { } b ? BloqueioResposta.De(b, gestao) : null;
             return TypedResults.Ok(new ContaResposta(clienteId, s.Estado.ToString(), s.PodeApostar, bloqueio));
         })
             .RequireAuthorization()
@@ -165,7 +163,7 @@ public sealed class CarteiraModule : IModule
             return TypedResults.Conflict(new ErroCarteira(r.Mensagem!));
 
         var s = bloqueios.Situacao(clienteId);
-        var bloqueio = s.UltimoBloqueio is { } b ? new BloqueioResposta(b.Em, b.Motivo, b.UsuarioId) : null;
+        var bloqueio = s.UltimoBloqueio is { } b ? BloqueioResposta.De(b, gestao: true) : null;
         return TypedResults.Ok(new ContaResposta(clienteId, s.Estado.ToString(), s.PodeApostar, bloqueio));
     }
 }

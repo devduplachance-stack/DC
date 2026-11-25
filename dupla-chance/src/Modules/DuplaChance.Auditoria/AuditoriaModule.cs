@@ -52,9 +52,7 @@ public sealed class AuditoriaModule : IModule
 
             var registros = auditoria.Consultar(new FiltroAuditoria(
                 clienteId, filtroAcao, de, ate, limite ?? AuditoriaService.LimitePadrao));
-            return TypedResults.Ok(registros.Select(r => new EventoAuditoriaResposta(
-                r.Id, r.Acao.ToString(), r.AtorUsuarioId, r.AtorPerfil, r.ClienteId, r.BilheteId, r.LerDetalhes(), r.Em))
-                .ToList());
+            return TypedResults.Ok(registros.Select(EventoAuditoriaResposta.De).ToList());
         })
             .Produces(StatusCodes.Status401Unauthorized)
             .Produces(StatusCodes.Status403Forbidden)
@@ -62,15 +60,23 @@ public sealed class AuditoriaModule : IModule
     }
 }
 
-/// <summary>Evento da trilha (GET /api/auditoria). Detalhes: valores como texto invariante.</summary>
+/// <summary>
+/// Evento da trilha (GET /api/auditoria). Detalhes: valores como texto invariante. AtorEmail: e-mail
+/// de quem fez, gravado no momento da acao; null em registros antigos (a tela mostra o AtorUsuarioId).
+/// </summary>
 public sealed record EventoAuditoriaResposta(
     long Id,
     string Acao,
     Guid AtorUsuarioId,
+    string? AtorEmail,
     string AtorPerfil,
     Guid? ClienteId,
     Guid? BilheteId,
     Dictionary<string, string?> Detalhes,
-    DateTimeOffset Em);
+    DateTimeOffset Em)
+{
+    public static EventoAuditoriaResposta De(RegistroAuditoria r) => new(
+        r.Id, r.Acao.ToString(), r.AtorUsuarioId, r.AtorEmail, r.AtorPerfil, r.ClienteId, r.BilheteId, r.LerDetalhes(), r.Em);
+}
 
 public sealed record ErroAuditoria(string Motivo);

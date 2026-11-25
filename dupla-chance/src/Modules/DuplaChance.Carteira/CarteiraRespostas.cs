@@ -16,10 +16,16 @@ public sealed record SaldoResposta(Guid ClienteId, decimal Saldo);
 public sealed record ContaResposta(Guid ClienteId, string Estado, bool PodeApostar, BloqueioResposta? Bloqueio);
 
 /// <summary>
-/// Ultimo bloqueio manual. Motivo e BloqueadoPor so vao para Gerente/Admin: o motivo e uma anotacao
-/// interna da casa; o cliente ve apenas que esta bloqueado e desde quando.
+/// Ultimo bloqueio manual. Motivo, BloqueadoPor e BloqueadoPorEmail so vao para Gerente/Admin: o
+/// motivo e uma anotacao interna da casa; o cliente ve apenas que esta bloqueado e desde quando.
+/// BloqueadoPorEmail e null em registros antigos (a tela cai de volta para BloqueadoPor).
 /// </summary>
-public sealed record BloqueioResposta(DateTimeOffset Em, string? Motivo, Guid? BloqueadoPor);
+public sealed record BloqueioResposta(DateTimeOffset Em, string? Motivo, Guid? BloqueadoPor, string? BloqueadoPorEmail)
+{
+    public static BloqueioResposta De(RegistroBloqueio b, bool gestao) => gestao
+        ? new(b.Em, b.Motivo, b.UsuarioId, b.UsuarioEmail)
+        : new(b.Em, null, null, null);
+}
 
 /// <summary>Corpo de POST /api/carteira/{clienteId}/bloquear (motivo obrigatorio) e /desbloquear (opcional).</summary>
 public sealed record MotivoRequest(string? Motivo);

@@ -70,7 +70,7 @@ public sealed class BloqueioService
             _db.Contas.Add(conta);
         }
         conta.Bloquear();
-        _db.Bloqueios.Add(new RegistroBloqueio(clientId, AcaoBloqueio.Bloqueio, texto, ator.UsuarioId, estado, agora));
+        _db.Bloqueios.Add(new RegistroBloqueio(clientId, AcaoBloqueio.Bloqueio, texto, ator.UsuarioId, estado, agora, ator.Email));
         _db.SaveChanges();
 
         Auditar(AcaoAuditoria.ContaBloqueada, ator, clientId, texto, estado, agora);
@@ -90,7 +90,7 @@ public sealed class BloqueioService
             return Recusar(estado, MotivoRecusaBloqueio.MotivoObrigatorio, $"motivo com mais de {TamanhoMaximoMotivo} caracteres");
 
         conta.Liberar();
-        _db.Bloqueios.Add(new RegistroBloqueio(clientId, AcaoBloqueio.Desbloqueio, texto, ator.UsuarioId, estado, agora));
+        _db.Bloqueios.Add(new RegistroBloqueio(clientId, AcaoBloqueio.Desbloqueio, texto, ator.UsuarioId, estado, agora, ator.Email));
         _db.SaveChanges();
 
         Auditar(AcaoAuditoria.ContaDesbloqueada, ator, clientId, texto, estado, agora);
