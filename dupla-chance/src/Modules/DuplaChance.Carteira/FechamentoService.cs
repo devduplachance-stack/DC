@@ -1,6 +1,10 @@
+using System.Globalization;
+using DuplaChance.Seguranca;
 using DuplaChance.Shared.Contracts;
 using DuplaChance.Shared.Domain;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace DuplaChance.Carteira;
 
@@ -16,6 +20,16 @@ public sealed record FechamentoResultado(
     Pendencia? PendenciaCriada,    // so quando o cliente ficou devendo
     decimal APagar,                // o que a casa paga por Pix, fora da plataforma
     EstadoConta NovoEstado);
+
+/// <summary>
+/// Resultado da quitacao de pendencia: estado da conta depois, valor e quantidade quitados, ou o
+/// motivo da recusa (Erro preenchido; nada foi gravado).
+/// </summary>
+public sealed record ResultadoQuitacao(EstadoConta Estado, decimal ValorQuitado, int PendenciasQuitadas, string? Erro)
+{
+    public bool Sucesso => Erro is null;
+    internal static ResultadoQuitacao Recusada(EstadoConta estado, string erro) => new(estado, 0m, 0, erro);
+}
 
 /// <summary>
 /// Fechamento semanal com carry-forward dos bilhetes abertos, e ciclo da pendencia.
@@ -41,22 +55,37 @@ public sealed class FechamentoService
         return (corte.AddDays(-7), corte);
     }
 
+    /// <summary>Motivo gravado no bloqueio automatico (registro_bloqueio e auditoria).</summary>
+    public const string MotivoPendenciaVencida = "pendência vencida";
+
     private readonly CarteiraDbContext _db;
     private readonly IBilheteConsulta _bilhetes;
+    private readonly IRegistroAuditoria? _auditoria;
+    private readonly ILogger _log;
 
-    public FechamentoService(CarteiraDbContext db, IBilheteConsulta bilhetes)
+    /// <param name="auditoria">
+    /// Trilha de auditoria: fechamento e bloqueio por vencimento entram com o ator Sistema. Sem ela
+    /// (testes de regra), nada e auditado.
+    /// </param>
+    public FechamentoService(
+        CarteiraDbContext db, IBilheteConsulta bilhetes,
+        IRegistroAuditoria? auditoria = null, ILogger<FechamentoService>? log = null)
     {
         _db = db;
         _bilhetes = bilhetes;
+        _auditoria = auditoria;
+        _log = log ?? NullLogger<FechamentoService>.Instance;
     }
 
     /// <summary>
     /// Fecha a semana (inicioSemana, corte] do cliente. O resultado vem dos bilhetes liquidados
     /// na janela; o credito nao entra na conta. A zeragem leva o saldo a -somaAbertos, para que
     /// a reserva dos bilhetes ainda abertos atravesse o corte. Tudo e gravado num unico
-    /// SaveChanges. Fechar o mesmo corte de novo nao grava nada.
+    /// SaveChanges. Fechar o mesmo corte de novo nao grava nada (nem audita de novo).
     /// </summary>
-    public FechamentoResultado FecharSemana(ClientId cliente, DateTimeOffset inicioSemana, DateTimeOffset corte)
+    /// <param name="auditadoEm">Quando o fechamento rodou, para a auditoria. Padrao: o proprio corte.</param>
+    public FechamentoResultado FecharSemana(
+        ClientId cliente, DateTimeOffset inicioSemana, DateTimeOffset corte, DateTimeOffset? auditadoEm = null)
     {
         corte = corte.ToUniversalTime();
         var id = cliente.Value;
@@ -122,7 +151,30 @@ public sealed class FechamentoService
             return JaFechado(anterior);
         }
 
-        return new FechamentoResultado(true, resultado, somaAbertos, -somaAbertos, pendencia, aPagar, conta.Estado);
+        var fechado = new FechamentoResultado(true, resultado, somaAbertos, -somaAbertos, pendencia, aPagar, conta.Estado);
+        AuditarFechamento(id, inicioSemana, corte, fechado, auditadoEm ?? corte);
+        return fechado;
+    }
+
+    private void AuditarFechamento(
+        Guid clientId, DateTimeOffset inicio, DateTimeOffset corte, FechamentoResultado r, DateTimeOffset em)
+    {
+        var detalhes = new Dictionary<string, string?>
+        {
+            ["inicioSemana"] = inicio.ToUniversalTime().ToString("O", CultureInfo.InvariantCulture),
+            ["corte"] = corte.ToString("O", CultureInfo.InvariantCulture),
+            ["resultado"] = DetalheAuditoria.Dinheiro(r.ResultadoSemana),
+            ["aPagar"] = DetalheAuditoria.Dinheiro(r.APagar),
+            ["somaAbertos"] = DetalheAuditoria.Dinheiro(r.SomaAbertos),
+            ["estadoFinal"] = r.NovoEstado.ToString(),
+        };
+        if (r.PendenciaCriada is { } p)
+        {
+            detalhes["pendencia"] = DetalheAuditoria.Dinheiro(p.Valor);
+            detalhes["prazoPendencia"] = p.Prazo.ToString("O", CultureInfo.InvariantCulture);
+        }
+        _auditoria?.RegistrarAposAcao(
+            new EventoAuditoria(AcaoAuditoria.FechamentoSemana, Ator.Sistema, clientId, null, detalhes, em), _log);
     }
 
     /// <summary>Corte do fechamento mais recente do cliente, ou null se ele nunca foi fechado.</summary>
@@ -144,35 +196,59 @@ public sealed class FechamentoService
     }
 
     /// <summary>
-    /// O gerente registra o pagamento (Pix recebido) dentro do prazo: quita a pendencia aberta
-    /// do cliente e a conta Pendente volta para Ativa.
+    /// O gerente registra o pagamento (Pix recebido) dentro do prazo: quita as pendencias abertas do
+    /// cliente e a conta Pendente volta para Ativa, numa unica gravacao; depois, audita
+    /// PendenciaQuitada com o ator (o gerente). So vale para conta Pendente: conta Bloqueada (prazo
+    /// vencido ou bloqueio manual) volta pelo desbloqueio manual, nao por aqui.
     /// </summary>
-    public void RegistrarPagamento(ClientId cliente, DateTimeOffset agora)
+    /// <param name="agora">Instante do pagamento (decide se o prazo de 72h ja passou).</param>
+    /// <param name="auditadoEm">Quando a acao foi feita, para a auditoria. Padrao: o proprio "agora".</param>
+    public ResultadoQuitacao QuitarPendencia(ClientId cliente, Ator ator, DateTimeOffset agora, DateTimeOffset? auditadoEm = null)
     {
         var id = cliente.Value;
+        var conta = _db.Contas.Find(id);
+        var estado = conta?.Estado ?? EstadoConta.Ativa;
         var abertas = _db.Pendencias
             .Where(p => p.ClientId == id && p.Status == StatusPendencia.Aberta)
             .ToList();
 
+        if (estado == EstadoConta.Bloqueada)
+            return ResultadoQuitacao.Recusada(estado,
+                "a conta está bloqueada (pendência vencida ou bloqueio manual) e não é quitada por aqui: depois do acerto, use o desbloqueio manual");
+        if (estado != EstadoConta.Pendente)
+            return ResultadoQuitacao.Recusada(estado, abertas.Count == 0
+                ? $"o cliente não tem pendência aberta (conta {estado})"
+                : $"a conta não está Pendente (estado atual: {estado}): não há o que regularizar por aqui");
         if (abertas.Count == 0)
-            throw new InvalidOperationException("O cliente nao tem pendencia aberta.");
-        if (abertas.Any(p => p.PrazoEstourado(agora)))
-            throw new InvalidOperationException(
-                "O prazo de 72h da pendencia ja passou: ela deve ser vencida, e a conta so volta por liberacao do gerente.");
+            return ResultadoQuitacao.Recusada(estado, "o cliente não tem pendência aberta");
+        if (abertas.FirstOrDefault(p => p.PrazoEstourado(agora)) is { } vencida)
+            return ResultadoQuitacao.Recusada(estado,
+                $"o prazo de 72h da pendência já passou ({vencida.Prazo:O}): ela será vencida e a conta bloqueada; depois do acerto, use o desbloqueio manual");
 
         foreach (var pendencia in abertas)
             pendencia.Quitar();
-
-        var conta = _db.Contas.Find(id);
-        if (conta is { Estado: EstadoConta.Pendente })
-            conta.Regularizar();
-
+        conta!.Regularizar();
         _db.SaveChanges();
+
+        var valor = abertas.Sum(p => p.Valor);
+        _auditoria?.RegistrarAposAcao(new EventoAuditoria(
+            AcaoAuditoria.PendenciaQuitada, ator, id, null,
+            new Dictionary<string, string?>
+            {
+                ["valor"] = DetalheAuditoria.Dinheiro(valor),
+                ["pendencias"] = abertas.Count.ToString(CultureInfo.InvariantCulture),
+                ["quitadaEm"] = agora.ToUniversalTime().ToString("O", CultureInfo.InvariantCulture),
+                ["estadoAnterior"] = estado.ToString(),
+            },
+            auditadoEm ?? agora), _log);
+
+        return new ResultadoQuitacao(conta.Estado, valor, abertas.Count, null);
     }
 
     /// <summary>
-    /// Vence toda pendencia aberta com prazo anterior a "agora" e bloqueia a conta do cliente.
-    /// Devolve quantas pendencias venceram.
+    /// Vence toda pendencia aberta com prazo anterior a "agora" e bloqueia a conta do cliente (se
+    /// ainda nao estava bloqueada): registro de bloqueio e evento de auditoria com o ator Sistema e
+    /// motivo "pendência vencida". Devolve quantas pendencias venceram.
     /// </summary>
     public int VencerPendencias(DateTimeOffset agora)
     {
@@ -184,15 +260,40 @@ public sealed class FechamentoService
             .Where(p => p.PrazoEstourado(agora))
             .ToList();
 
+        var bloqueios = new List<(Pendencia Pendencia, EstadoConta Anterior)>();
         foreach (var pendencia in vencidas)
         {
             pendencia.Vencer();
             var conta = _db.Contas.Find(pendencia.ClientId);
             if (conta is not null && conta.Estado != EstadoConta.Bloqueada)
+            {
+                var anterior = conta.Estado;
                 conta.Bloquear();
+                // Mesmo papel do bloqueio manual: o detalhe do bloqueio atual, na mesma transacao
+                // da Conta (e o que GET /conta mostra), agora com o ator Sistema.
+                _db.Bloqueios.Add(new RegistroBloqueio(
+                    conta.ClientId, AcaoBloqueio.Bloqueio, MotivoPendenciaVencida,
+                    Ator.Sistema.UsuarioId, anterior, agora, Ator.Sistema.Email));
+                bloqueios.Add((pendencia, anterior));
+            }
         }
 
         _db.SaveChanges();
+
+        // Depois da transacao, como as demais acoes auditadas.
+        foreach (var (pendencia, anterior) in bloqueios)
+        {
+            _auditoria?.RegistrarAposAcao(new EventoAuditoria(
+                AcaoAuditoria.ContaBloqueada, Ator.Sistema, pendencia.ClientId, null,
+                new Dictionary<string, string?>
+                {
+                    ["motivo"] = MotivoPendenciaVencida,
+                    ["estadoAnterior"] = anterior.ToString(),
+                    ["pendencia"] = DetalheAuditoria.Dinheiro(pendencia.Valor),
+                    ["prazoPendencia"] = pendencia.Prazo.ToString("O", CultureInfo.InvariantCulture),
+                },
+                agora), _log);
+        }
         return vencidas.Count;
     }
 

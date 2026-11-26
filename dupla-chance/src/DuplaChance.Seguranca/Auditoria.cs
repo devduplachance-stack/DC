@@ -11,6 +11,10 @@ public enum AcaoAuditoria
     BilheteLiquidado = 2,
     ContaBloqueada = 3,
     ContaDesbloqueada = 4,
+    /// <summary>Fechamento semanal de um cliente (automatico: ator Sistema).</summary>
+    FechamentoSemana = 5,
+    /// <summary>Gerente/Admin registrou o pagamento (Pix) da pendencia: conta Pendente -> Ativa.</summary>
+    PendenciaQuitada = 6,
 }
 
 /// <summary>
@@ -21,6 +25,15 @@ public sealed record Ator(Guid UsuarioId, string Perfil, string? Email = null)
 {
     /// <summary>Tamanho maximo do e-mail gravado (o mesmo do Login da Identidade).</summary>
     public const int TamanhoMaximoEmail = 254;
+
+    /// <summary>
+    /// Ator das acoes que nenhum usuario disparou (fechamento semanal, bloqueio por pendencia
+    /// vencida). Id e e-mail fixos; nao existe usuario nem token com esse perfil.
+    /// </summary>
+    public static readonly Ator Sistema = new(
+        Guid.Parse("5157e3a0-0000-4000-8000-000000000001"), Perfis.Sistema, "sistema@duplachance");
+
+    public bool EhSistema => Perfil == Perfis.Sistema;
 }
 
 /// <summary>

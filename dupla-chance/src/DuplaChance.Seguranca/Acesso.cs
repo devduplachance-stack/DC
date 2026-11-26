@@ -20,6 +20,12 @@ public static class Perfis
     public const string Gerente = "Gerente";
     public const string Cliente = "Cliente";
 
+    /// <summary>
+    /// So para a auditoria (Ator.Sistema): acoes automaticas. Nao e perfil de usuario; nenhum token
+    /// o carrega, entao nao serve em [Authorize(Roles)].
+    /// </summary>
+    public const string Sistema = "Sistema";
+
     /// <summary>Gerente ou Admin (acoes de gestao).</summary>
     public const string Gestao = Gerente + "," + Admin;
 }

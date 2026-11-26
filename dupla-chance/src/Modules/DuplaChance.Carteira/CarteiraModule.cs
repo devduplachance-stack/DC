@@ -86,6 +86,30 @@ public sealed class CarteiraModule : IModule
             .Produces(StatusCodes.Status403Forbidden)
             .WithTags("Carteira");
 
+        // So Gerente/Admin: registra o Pix da pendencia (Pendente -> Ativa) e audita PendenciaQuitada.
+        // "agora" (instante do pagamento) so e aceito em Development: em producao seria um jeito de
+        // antedatar o pagamento e escapar do prazo de 72h.
+        endpoints.MapPost("/api/carteira/{clienteId:guid}/quitar-pendencia", [Authorize(Roles = Perfis.Gestao)]
+            Results<Ok<QuitacaoResposta>, BadRequest<ErroCarteira>, Conflict<ErroCarteira>, ForbidHttpResult>
+            (Guid clienteId, QuitarPendenciaRequest? req, ClaimsPrincipal usuario, FechamentoService fechamento,
+             TimeProvider relogio, IHostEnvironment ambiente) =>
+        {
+            if (usuario.Ator() is not { } ator)
+                return TypedResults.Forbid();
+            if (req?.Agora is not null && !ambiente.IsDevelopment())
+                return TypedResults.BadRequest(new ErroCarteira("'agora' só é aceito em desenvolvimento"));
+
+            var real = relogio.GetUtcNow();
+            var pagamentoEm = req?.Agora ?? real;
+            var r = fechamento.QuitarPendencia(new ClientId(clienteId), ator, pagamentoEm, auditadoEm: real);
+            return r.Sucesso
+                ? TypedResults.Ok(new QuitacaoResposta(clienteId, r.Estado.ToString(), r.ValorQuitado, r.PendenciasQuitadas, pagamentoEm))
+                : TypedResults.Conflict(new ErroCarteira(r.Erro!));
+        })
+            .Produces(StatusCodes.Status401Unauthorized)
+            .Produces(StatusCodes.Status403Forbidden)
+            .WithTags("Carteira");
+
         // So em dev: liberar credito (gestao), ver saldo (dono ou gestao) e fechar semana (gestao).
         var ambiente = endpoints.ServiceProvider.GetRequiredService<IHostEnvironment>();
         if (!ambiente.IsDevelopment())
@@ -133,7 +157,8 @@ public sealed class CarteiraModule : IModule
             if (inicio >= corte)
                 return TypedResults.BadRequest(new ErroCarteira("inicioSemana deve ser anterior ao corte"));
 
-            var r = fechamento.FecharSemana(cliente, inicio, corte);
+            // Auditado com o ator Sistema: em producao isto e um job, nao uma acao de usuario.
+            var r = fechamento.FecharSemana(cliente, inicio, corte, auditadoEm: agora);
             return TypedResults.Ok(new FechamentoResposta(
                 req.ClienteId,
                 inicio,
@@ -151,6 +176,19 @@ public sealed class CarteiraModule : IModule
                     : null,
                 r.NovoEstado.ToString()));
         }).WithTags("Carteira (dev)");
+
+        // So em dev: dispara o vencimento de pendencias, o que em producao e um job agendado (por isso
+        // a auditoria registra o ator Sistema, nao quem chamou). "agora" opcional simula a passagem
+        // das 72h do prazo; sem ele, o relogio do servidor.
+        endpoints.MapPost("/api/fechamento/vencer-pendencias", [Authorize(Roles = Perfis.Gestao)]
+            Ok<VencimentoResposta> (VencerPendenciasRequest? req, FechamentoService fechamento, TimeProvider relogio) =>
+        {
+            var agora = req?.Agora ?? relogio.GetUtcNow();
+            return TypedResults.Ok(new VencimentoResposta(agora, fechamento.VencerPendencias(agora)));
+        })
+            .Produces(StatusCodes.Status401Unauthorized)
+            .Produces(StatusCodes.Status403Forbidden)
+            .WithTags("Carteira (dev)");
     }
 
     /// <summary>Sucesso: estado novo (com o bloqueio, para a gestao). Motivo faltando: 400. Transicao invalida: 409.</summary>
@@ -173,6 +211,18 @@ public sealed class CarteiraModule : IModule
 /// corte - 7 dias, ou o ultimo corte ja fechado do cliente, se for mais recente.
 /// </summary>
 public sealed record FecharSemanaRequest(Guid ClienteId, DateTimeOffset? InicioSemana, DateTimeOffset? Corte);
+
+/// <summary>Corpo do POST /api/carteira/{clienteId}/quitar-pendencia. Agora: instante do pagamento (so em dev).</summary>
+public sealed record QuitarPendenciaRequest(DateTimeOffset? Agora);
+
+/// <summary>Pendencia quitada: estado da conta depois (Ativa), quanto foi quitado e quando.</summary>
+public sealed record QuitacaoResposta(Guid ClienteId, string Estado, decimal ValorQuitado, int PendenciasQuitadas, DateTimeOffset QuitadaEm);
+
+/// <summary>Corpo do POST /api/fechamento/vencer-pendencias (dev). Agora: instante simulado (padrao: o do servidor).</summary>
+public sealed record VencerPendenciasRequest(DateTimeOffset? Agora);
+
+/// <summary>Quantas pendencias venceram (as contas afetadas foram bloqueadas, com o ator Sistema).</summary>
+public sealed record VencimentoResposta(DateTimeOffset Agora, int PendenciasVencidas);
 
 /// <summary>Corpo do POST /api/carteira/creditos (dev). IdLiberacao torna a chamada idempotente.</summary>
 public sealed record LiberarCreditoRequest(Guid ClienteId, decimal Valor, string? IdLiberacao);

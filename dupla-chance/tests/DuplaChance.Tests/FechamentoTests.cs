@@ -1,4 +1,5 @@
 using DuplaChance.Carteira;
+using DuplaChance.Seguranca;
 using DuplaChance.Shared.Contracts;
 using DuplaChance.Shared.Domain;
 using FluentAssertions;
@@ -96,7 +97,7 @@ public sealed class FechamentoTests : IDisposable
     {
         SemanaPerdedoraFechada();
 
-        _fechamento.RegistrarPagamento(_cliente, Corte.AddHours(48));
+        _fechamento.QuitarPendencia(_cliente, new Ator(Guid.NewGuid(), Perfis.Gerente), Corte.AddHours(48)).Sucesso.Should().BeTrue();
 
         Saldo().Should().Be(0m);
         Estado().Should().Be(EstadoConta.Ativa);
