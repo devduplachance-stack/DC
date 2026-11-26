@@ -108,7 +108,7 @@ public sealed class AtorEmailTests : IDisposable
         var ultimo = bloqueios.Situacao(_cliente).UltimoBloqueio!;
         ultimo.UsuarioEmail.Should().Be("gerente@duplachance.dev");
         BloqueioResposta.De(ultimo, gestao: true)
-            .Should().Be(new BloqueioResposta(Agora, "conferencia", _gerente.UsuarioId, "gerente@duplachance.dev"));
+            .Should().Be(new BloqueioResposta(Agora, "conferencia", _gerente.UsuarioId, "gerente@duplachance.dev", false));
 
         bloqueios.Desbloquear(_cliente, null, admin, Agora.AddHours(1));
         bloqueios.Historico(_cliente).Select(h => h.UsuarioEmail)
@@ -122,7 +122,7 @@ public sealed class AtorEmailTests : IDisposable
         bloqueios.Bloquear(_cliente, "conferencia", _gerente, Agora);
 
         BloqueioResposta.De(bloqueios.Situacao(_cliente).UltimoBloqueio!, gestao: false)
-            .Should().Be(new BloqueioResposta(Agora, null, null, null));
+            .Should().Be(new BloqueioResposta(Agora, null, null, null, null));
     }
 
     [Fact]

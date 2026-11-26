@@ -107,3 +107,6 @@ foreach (var m in modules)
     m.MapearEndpoints(app);
 
 app.Run();
+
+/// <summary>Exposto para os testes de integracao (WebApplicationFactory&lt;Program&gt;).</summary>
+public partial class Program { }

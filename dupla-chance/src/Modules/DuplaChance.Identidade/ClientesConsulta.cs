@@ -1,7 +1,7 @@
 namespace DuplaChance.Identidade;
 
 /// <summary>Cliente cadastrado, como o painel do gerente lista. CPF so com os 11 digitos.</summary>
-public sealed record ClienteResumo(Guid ClientId, string Nome, string Email, string Cpf, DateTimeOffset CadastradoEm);
+public sealed record ClienteResumo(Guid ClientId, Guid UsuarioId, string Nome, string Email, string Cpf, DateTimeOffset CadastradoEm);
 
 /// <summary>Perfil completo do cliente logado (GET /api/identidade/eu).</summary>
 public sealed record PerfilClienteDetalhe(
@@ -19,7 +19,7 @@ public sealed class ClientesConsulta
         => (from p in _db.PerfisCliente
             join u in _db.Usuarios on p.UsuarioId equals u.Id
             orderby u.CriadoEm, u.Id // Id desempata cadastros no mesmo instante
-            select new ClienteResumo(p.ClientId, p.Nome, u.Login, p.Cpf, u.CriadoEm))
+            select new ClienteResumo(p.ClientId, u.Id, p.Nome, u.Login, p.Cpf, u.CriadoEm))
            .ToList();
 
     /// <summary>Perfil de cliente do usuario. Usuario inexistente ou sem perfil de cliente (Admin/Gerente): null.</summary>

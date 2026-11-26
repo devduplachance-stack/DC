@@ -40,6 +40,30 @@ public sealed class Usuario
     /// <summary>Ultimo passo de 30s ja usado: o mesmo codigo (ou um anterior) nao vale de novo.</summary>
     public long? TotpUltimoPasso { get; private set; }
 
+    /// <summary>Codigos de 2FA errados seguidos (TOTP e recuperacao somados). Zera no sucesso e ao bloquear.</summary>
+    public int TotpFalhas { get; private set; }
+
+    /// <summary>Bloqueio do 2FA por excesso de tentativas: ate quando nenhum codigo e aceito.</summary>
+    public DateTimeOffset? TotpBloqueadoAte { get; private set; }
+
+    internal bool SegundoFatorBloqueado(DateTimeOffset agora) => TotpBloqueadoAte is { } ate && agora < ate;
+
+    internal void ZerarFalhasSegundoFator()
+    {
+        TotpFalhas = 0;
+        TotpBloqueadoAte = null;
+    }
+
+    /// <summary>Conta uma falha; na maxima, bloqueia ate agora + cooldown e recomeca a contagem.</summary>
+    internal void RegistrarFalhaSegundoFator(DateTimeOffset agora, int maximo, TimeSpan cooldown)
+    {
+        TotpFalhas++;
+        if (TotpFalhas < maximo)
+            return;
+        TotpBloqueadoAte = agora + cooldown;
+        TotpFalhas = 0;
+    }
+
     /// <summary>Guarda um segredo novo, pendente ate confirmar. Com 2FA ja ativo: erro (nao troca o segredo em uso).</summary>
     internal void IniciarTotp(string segredo)
     {
@@ -51,6 +75,15 @@ public sealed class Usuario
 
     /// <summary>Ativa o 2FA (o codigo do segredo pendente foi conferido).</summary>
     internal void AtivarTotp() => TotpAtivo = true;
+
+    /// <summary>Desliga o 2FA e apaga o segredo (os codigos de recuperacao sao apagados por quem chama).</summary>
+    internal void DesativarTotp()
+    {
+        TotpAtivo = false;
+        TotpSegredo = null;
+        TotpUltimoPasso = null;
+        ZerarFalhasSegundoFator();
+    }
 
     /// <summary>
     /// Confere o codigo contra o segredo e impede reuso: so aceita um passo posterior ao ultimo

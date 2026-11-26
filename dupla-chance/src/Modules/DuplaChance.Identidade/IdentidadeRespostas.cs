@@ -9,26 +9,42 @@ namespace DuplaChance.Identidade;
 /// </summary>
 public sealed record LoginRequest(string Login, string Senha, string? Codigo = null);
 
+/// <summary>2FA do usuario logado (GET /api/identidade/2fa/status). Iniciado e nao confirmado: false.</summary>
+public sealed record DoisFatoresStatusResposta(bool Ativo);
+
 /// <summary>Corpo do POST /api/identidade/2fa/confirmar.</summary>
 public sealed record ConfirmarDoisFatoresRequest(string Codigo);
 
 /// <summary>Segredo pendente do 2FA: cadastre no app autenticador (QR da UriOtpAuth) e confirme com um codigo.</summary>
 public sealed record DoisFatoresIniciadoResposta(string Segredo, string UriOtpAuth);
 
-/// <summary>2FA do usuario depois de confirmar.</summary>
-public sealed record DoisFatoresResposta(bool Ativo);
+/// <summary>
+/// 2FA do usuario depois de confirmar. CodigosRecuperacao: de uso unico, mostrados SO nesta resposta
+/// (guarde-os; no servidor ficam apenas os hashes).
+/// </summary>
+public sealed record DoisFatoresResposta(bool Ativo, IReadOnlyList<string> CodigosRecuperacao);
+
+/// <summary>Corpo do POST /api/identidade/2fa/codigos-recuperacao: um TOTP atual (nao um codigo de recuperacao).</summary>
+public sealed record RegenerarCodigosRequest(string Codigo);
+
+/// <summary>Conjunto novo de codigos de recuperacao (os antigos deixaram de valer). Mostrado SO nesta resposta.</summary>
+public sealed record CodigosRecuperacaoResposta(IReadOnlyList<string> CodigosRecuperacao);
 
 /// <summary>SO DEV: codigo TOTP atual de um usuario e ate quando ele vale.</summary>
 public sealed record CodigoDevResposta(string Login, string Codigo, DateTimeOffset ValidoAte);
 
-/// <summary>Token emitido no login. Envie como "Authorization: Bearer {token}".</summary>
+/// <summary>
+/// Token emitido no login. Envie como "Authorization: Bearer {token}". DeveAtivar2fa: Admin sem 2FA
+/// ativo (obrigatorio para Admin): o front deve levar para a ativacao.
+/// </summary>
 public sealed record TokenResposta(
     string Token,
     string Tipo,
     DateTimeOffset ExpiraEm,
     Guid UsuarioId,
     string Perfil,
-    Guid? ClientId);
+    Guid? ClientId,
+    bool DeveAtivar2fa);
 
 /// <summary>Usuario criado no cadastro (sem senha nem hash).</summary>
 public sealed record UsuarioResposta(Guid UsuarioId, string Login, string Perfil, Guid? ClientId, DateTimeOffset CriadoEm);
@@ -47,4 +63,14 @@ public sealed record PerfilClienteResposta(
     DateTimeOffset CadastradoEm);
 
 /// <summary>Cliente na lista do painel do gerente (GET /api/identidade/clientes).</summary>
-public sealed record ClienteResposta(Guid ClientId, string Nome, string Email, string Cpf, DateTimeOffset CadastradoEm);
+/// <remarks>
+/// UsuarioId: o usuario (login) do cliente, para as acoes de conta por usuario (resetar/destravar 2FA).
+/// ClientId: a carteira do cliente.
+/// </remarks>
+public sealed record ClienteResposta(Guid ClientId, Guid UsuarioId, string Nome, string Email, string Cpf, DateTimeOffset CadastradoEm);
+
+/// <summary>Corpo do POST /api/identidade/2fa/desativar: senha atual e um codigo (TOTP ou de recuperacao).</summary>
+public sealed record DesativarDoisFatoresRequest(string Senha, string Codigo);
+
+/// <summary>Resultado do destravar: se o usuario estava mesmo bloqueado por tentativas.</summary>
+public sealed record DestravarDoisFatoresResposta(bool EstavaBloqueado);

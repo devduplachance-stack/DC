@@ -15,6 +15,8 @@ public enum AcaoAuditoria
     FechamentoSemana = 5,
     /// <summary>Gerente/Admin registrou o pagamento (Pix) da pendencia: conta Pendente -> Ativa.</summary>
     PendenciaQuitada = 6,
+    /// <summary>2FA desligado: pelo proprio usuario (senha + codigo) ou resetado por um Admin.</summary>
+    DoisFatoresDesativado = 7,
 }
 
 /// <summary>

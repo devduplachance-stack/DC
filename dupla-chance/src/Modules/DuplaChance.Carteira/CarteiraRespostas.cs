@@ -19,12 +19,14 @@ public sealed record ContaResposta(Guid ClienteId, string Estado, bool PodeApost
 /// Ultimo bloqueio manual. Motivo, BloqueadoPor e BloqueadoPorEmail so vao para Gerente/Admin: o
 /// motivo e uma anotacao interna da casa; o cliente ve apenas que esta bloqueado e desde quando.
 /// BloqueadoPorEmail e null em registros antigos (a tela cai de volta para BloqueadoPor).
+/// BloqueadoPorSistema: true no bloqueio automatico (pendencia vencida), false no manual; null para o cliente.
 /// </summary>
-public sealed record BloqueioResposta(DateTimeOffset Em, string? Motivo, Guid? BloqueadoPor, string? BloqueadoPorEmail)
+public sealed record BloqueioResposta(
+    DateTimeOffset Em, string? Motivo, Guid? BloqueadoPor, string? BloqueadoPorEmail, bool? BloqueadoPorSistema)
 {
     public static BloqueioResposta De(RegistroBloqueio b, bool gestao) => gestao
-        ? new(b.Em, b.Motivo, b.UsuarioId, b.UsuarioEmail)
-        : new(b.Em, null, null, null);
+        ? new(b.Em, b.Motivo, b.UsuarioId, b.UsuarioEmail, b.UsuarioId == Seguranca.Ator.Sistema.UsuarioId)
+        : new(b.Em, null, null, null, null);
 }
 
 /// <summary>Corpo de POST /api/carteira/{clienteId}/bloquear (motivo obrigatorio) e /desbloquear (opcional).</summary>

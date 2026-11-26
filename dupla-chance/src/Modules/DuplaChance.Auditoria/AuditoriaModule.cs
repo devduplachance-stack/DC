@@ -63,6 +63,8 @@ public sealed class AuditoriaModule : IModule
 /// <summary>
 /// Evento da trilha (GET /api/auditoria). Detalhes: valores como texto invariante. AtorEmail: e-mail
 /// de quem fez, gravado no momento da acao; null em registros antigos (a tela mostra o AtorUsuarioId).
+/// AtorSistema: acao automatica (fechamento, bloqueio por pendencia vencida), calculado aqui a partir
+/// do ator ser o Ator.Sistema, para o front nao depender do id fixo.
 /// </summary>
 public sealed record EventoAuditoriaResposta(
     long Id,
@@ -70,13 +72,15 @@ public sealed record EventoAuditoriaResposta(
     Guid AtorUsuarioId,
     string? AtorEmail,
     string AtorPerfil,
+    bool AtorSistema,
     Guid? ClienteId,
     Guid? BilheteId,
     Dictionary<string, string?> Detalhes,
     DateTimeOffset Em)
 {
     public static EventoAuditoriaResposta De(RegistroAuditoria r) => new(
-        r.Id, r.Acao.ToString(), r.AtorUsuarioId, r.AtorEmail, r.AtorPerfil, r.ClienteId, r.BilheteId, r.LerDetalhes(), r.Em);
+        r.Id, r.Acao.ToString(), r.AtorUsuarioId, r.AtorEmail, r.AtorPerfil,
+        r.AtorUsuarioId == Ator.Sistema.UsuarioId, r.ClienteId, r.BilheteId, r.LerDetalhes(), r.Em);
 }
 
 public sealed record ErroAuditoria(string Motivo);

@@ -48,9 +48,25 @@ public sealed class ClientesConsultaTests : IDisposable
         var clientes = new ClientesConsulta(_banco.NovoContexto()).ListarClientes();
 
         clientes.Should().Equal(
-            new ClienteResumo(ana.ClientId!.Value, "Ana", "ana@exemplo.com", "52998224725", Dia1),
-            new ClienteResumo(bruno.ClientId!.Value, "Bruno", "bruno@exemplo.com", "39053344705", Dia1.AddHours(5)),
-            new ClienteResumo(carla.ClientId!.Value, "Carla", "carla@exemplo.com", "11144477735", Dia1.AddDays(2)));
+            new ClienteResumo(ana.ClientId!.Value, ana.UsuarioId, "Ana", "ana@exemplo.com", "52998224725", Dia1),
+            new ClienteResumo(bruno.ClientId!.Value, bruno.UsuarioId, "Bruno", "bruno@exemplo.com", "39053344705", Dia1.AddHours(5)),
+            new ClienteResumo(carla.ClientId!.Value, carla.UsuarioId, "Carla", "carla@exemplo.com", "11144477735", Dia1.AddDays(2)));
+    }
+
+    [Fact]
+    public void Cada_cliente_traz_o_usuarioId_do_proprio_login()
+    {
+        var ana = Cadastrar("Ana", "ana@exemplo.com", "529.982.247-25", Dia1);
+        var bruno = Cadastrar("Bruno", "bruno@exemplo.com", "390.533.447-05", Dia1.AddHours(1));
+
+        var clientes = new ClientesConsulta(_banco.NovoContexto()).ListarClientes();
+
+        clientes.Single(c => c.Email == "ana@exemplo.com").UsuarioId.Should().Be(ana.UsuarioId);
+        clientes.Single(c => c.Email == "bruno@exemplo.com").UsuarioId.Should().Be(bruno.UsuarioId);
+        // usuarioId (login) e clientId (carteira) sao identificadores diferentes.
+        clientes.Should().OnlyContain(c => c.UsuarioId != c.ClientId);
+        using var db = _banco.NovoContexto();
+        clientes.Should().OnlyContain(c => db.Usuarios.Any(u => u.Id == c.UsuarioId && u.Login == c.Email));
     }
 
     // --- GET /api/identidade/eu ---

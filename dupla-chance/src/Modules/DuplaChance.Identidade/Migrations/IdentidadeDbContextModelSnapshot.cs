@@ -22,6 +22,36 @@ namespace DuplaChance.Identidade.Migrations
 
             NpgsqlModelBuilderExtensions.UseIdentityByDefaultColumns(modelBuilder);
 
+            modelBuilder.Entity("DuplaChance.Identidade.CodigoRecuperacao", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<long>("Id"));
+
+                    b.Property<DateTimeOffset>("CriadoEm")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Hash")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character(64)")
+                        .IsFixedLength();
+
+                    b.Property<DateTimeOffset?>("UsadoEm")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("UsuarioId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("UsuarioId");
+
+                    b.ToTable("codigo_recuperacao", (string)null);
+                });
+
             modelBuilder.Entity("DuplaChance.Identidade.PerfilCliente", b =>
                 {
                     b.Property<Guid>("UsuarioId")
@@ -86,6 +116,12 @@ namespace DuplaChance.Identidade.Migrations
                     b.Property<bool>("TotpAtivo")
                         .HasColumnType("boolean");
 
+                    b.Property<DateTimeOffset?>("TotpBloqueadoAte")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<int>("TotpFalhas")
+                        .HasColumnType("integer");
+
                     b.Property<string>("TotpSegredo")
                         .HasMaxLength(64)
                         .HasColumnType("character varying(64)");
@@ -99,6 +135,15 @@ namespace DuplaChance.Identidade.Migrations
                         .IsUnique();
 
                     b.ToTable("usuario", (string)null);
+                });
+
+            modelBuilder.Entity("DuplaChance.Identidade.CodigoRecuperacao", b =>
+                {
+                    b.HasOne("DuplaChance.Identidade.Usuario", null)
+                        .WithMany()
+                        .HasForeignKey("UsuarioId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
                 });
 
             modelBuilder.Entity("DuplaChance.Identidade.PerfilCliente", b =>

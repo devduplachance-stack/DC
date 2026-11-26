@@ -8,6 +8,7 @@ public sealed class IdentidadeDbContext : DbContext
 
     public DbSet<Usuario> Usuarios => Set<Usuario>();
     public DbSet<PerfilCliente> PerfisCliente => Set<PerfilCliente>();
+    public DbSet<CodigoRecuperacao> CodigosRecuperacao => Set<CodigoRecuperacao>();
 
     protected override void OnModelCreating(ModelBuilder b)
     {
@@ -19,6 +20,14 @@ public sealed class IdentidadeDbContext : DbContext
         u.Property(x => x.SenhaHash).IsRequired();
         u.HasIndex(x => x.Login).IsUnique();
         u.Property(x => x.TotpSegredo).HasMaxLength(64);
+
+        // Codigos de recuperacao do 2FA: so o hash (SHA-256 hex) de cada um.
+        var r = b.Entity<CodigoRecuperacao>();
+        r.ToTable("codigo_recuperacao");
+        r.HasKey(x => x.Id);
+        r.Property(x => x.Hash).HasMaxLength(64).IsFixedLength().IsRequired();
+        r.HasOne<Usuario>().WithMany().HasForeignKey(x => x.UsuarioId).OnDelete(DeleteBehavior.Cascade);
+        r.HasIndex(x => x.UsuarioId);
 
         var c = b.Entity<PerfilCliente>();
         c.ToTable("perfil_cliente");

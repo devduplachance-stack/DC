@@ -26,7 +26,12 @@ public sealed class OpcoesJwt
     internal SymmetricSecurityKey ChaveDeAssinatura() => new(Encoding.UTF8.GetBytes(Chave));
 }
 
-public sealed record TokenEmitido(string Token, DateTimeOffset ExpiraEm, Guid UsuarioId, Perfil Perfil, Guid? ClientId);
+/// <summary>
+/// Token emitido. DeveAtivarDoisFatores: Admin sem 2FA ativo (o 2FA e obrigatorio para Admin): o
+/// token sai mesmo assim, e o front leva o admin para ativar.
+/// </summary>
+public sealed record TokenEmitido(
+    string Token, DateTimeOffset ExpiraEm, Guid UsuarioId, Perfil Perfil, Guid? ClientId, bool DeveAtivarDoisFatores = false);
 
 public enum FalhaLogin
 {
@@ -36,14 +41,17 @@ public enum FalhaLogin
     CodigoObrigatorio,
     /// <summary>Senha certa, 2FA ativo e o codigo veio invalido, expirado ou ja usado.</summary>
     CodigoInvalido,
+    /// <summary>Senha certa, mas o 2FA esta bloqueado por excesso de tentativas (nem conferiu o codigo).</summary>
+    Bloqueado,
 }
 
 /// <summary>Resultado do login: o token, ou por que nao.</summary>
-public sealed record ResultadoLogin(TokenEmitido? Token, FalhaLogin? Falha)
+/// <summary>Resultado do login: o token, ou por que nao. Mensagem: so no Bloqueado ("tente novamente em X").</summary>
+public sealed record ResultadoLogin(TokenEmitido? Token, FalhaLogin? Falha, string? Mensagem = null)
 {
     public bool Sucesso => Token is not null;
     internal static ResultadoLogin Ok(TokenEmitido t) => new(t, null);
-    internal static ResultadoLogin Falhou(FalhaLogin f) => new(null, f);
+    internal static ResultadoLogin Falhou(FalhaLogin f, string? mensagem = null) => new(null, f, mensagem);
 }
 
 public sealed class AutenticacaoService
@@ -96,11 +104,24 @@ public sealed class AutenticacaoService
 
         if (usuario.TotpAtivo)
         {
+            // O campo codigo aceita o TOTP ou um codigo de recuperacao. Bloqueado por tentativas:
+            // recusa sem conferir. Faltar o codigo nao conta como falha.
+            var agora = _relogio.GetUtcNow();
+            if (usuario.SegundoFatorBloqueado(agora))
+                return ResultadoLogin.Falhou(FalhaLogin.Bloqueado, SegundoFator.MensagemBloqueio(usuario, agora));
             if (string.IsNullOrWhiteSpace(codigo))
                 return ResultadoLogin.Falhou(FalhaLogin.CodigoObrigatorio);
-            if (!usuario.UsarCodigoTotp(codigo, _relogio.GetUtcNow()))
-                return ResultadoLogin.Falhou(FalhaLogin.CodigoInvalido);
-            _db.SaveChanges(); // grava o passo usado: o mesmo codigo nao entra de novo
+
+            switch (SegundoFator.Verificar(_db, usuario, codigo, agora, aceitarRecuperacao: true))
+            {
+                case ResultadoSegundoFator.Bloqueado:
+                    return ResultadoLogin.Falhou(FalhaLogin.Bloqueado, SegundoFator.MensagemBloqueio(usuario, agora));
+                case ResultadoSegundoFator.Invalido:
+                    // Esta falha pode ter sido a que bloqueou: avisa ja, para o usuario nao insistir.
+                    return usuario.SegundoFatorBloqueado(agora)
+                        ? ResultadoLogin.Falhou(FalhaLogin.Bloqueado, SegundoFator.MensagemBloqueio(usuario, agora))
+                        : ResultadoLogin.Falhou(FalhaLogin.CodigoInvalido);
+            }
         }
 
         Guid? clientId = usuario.Perfil == Perfil.Cliente
@@ -136,7 +157,8 @@ public sealed class AutenticacaoService
             SigningCredentials = new SigningCredentials(_jwt.ChaveDeAssinatura(), SecurityAlgorithms.HmacSha256),
         });
 
-        return new TokenEmitido(token, expira, usuario.Id, usuario.Perfil, clientId);
+        return new TokenEmitido(token, expira, usuario.Id, usuario.Perfil, clientId,
+            DeveAtivarDoisFatores: usuario.Perfil == Perfil.Admin && !usuario.TotpAtivo);
     }
 
     /// <summary>Parametros de validacao: os mesmos que o JwtBearer da API usa (emissor, audiencia, chave, validade).</summary>

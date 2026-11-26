@@ -1,0 +1,248 @@
+using System.Net;
+using System.Net.Http.Json;
+using FluentAssertions;
+using Xunit;
+
+namespace DuplaChance.Api.Tests;
+
+// Matriz de autorizacao por HTTP real (a que era conferida por curl), agora automatica: quem pode
+// chamar o que, e que o clientId das acoes do cliente vem sempre do token.
+[Collection(ColecaoApi.Nome)]
+public sealed class AutorizacaoHttpTests
+{
+    private static readonly Guid Qualquer = Guid.Parse("11111111-2222-4333-8444-555555555555");
+    private readonly ApiFixture _api;
+
+    public AutorizacaoHttpTests(ApiFixture api) => _api = api;
+
+    private static Task<HttpResponseMessage> Chamar(HttpClient http, string metodo, string rota)
+        => metodo == "GET" ? http.GetAsync(rota) : http.PostAsJsonAsync(rota, new { });
+
+    // --- sem token ---
+
+    public static TheoryData<string, string> Protegidos => new()
+    {
+        { "GET", "/api/ingestao/precos" },
+        { "POST", "/api/ingestao/atualizar" },
+        { "GET", "/api/risco/parametros" },
+        { "POST", "/api/apostas" },
+        { "GET", "/api/bilhetes" },
+        { "POST", $"/api/bilhetes/{Qualquer}/liquidar" },
+        { "POST", "/api/carteira/creditos" },
+        { "GET", $"/api/carteira/{Qualquer}/saldo" },
+        { "GET", $"/api/carteira/{Qualquer}/conta" },
+        { "POST", $"/api/carteira/{Qualquer}/bloquear" },
+        { "POST", $"/api/carteira/{Qualquer}/desbloquear" },
+        { "POST", $"/api/carteira/{Qualquer}/quitar-pendencia" },
+        { "POST", "/api/fechamento" },
+        { "POST", "/api/fechamento/vencer-pendencias" },
+        { "GET", "/api/identidade/clientes" },
+        { "GET", "/api/identidade/eu" },
+        { "GET", "/api/identidade/2fa/status" },
+        { "POST", "/api/identidade/2fa/iniciar" },
+        { "POST", "/api/identidade/2fa/confirmar" },
+        { "POST", "/api/identidade/2fa/codigos-recuperacao" },
+        { "POST", "/api/identidade/2fa/desativar" },
+        { "POST", $"/api/identidade/usuarios/{Qualquer}/resetar-2fa" },
+        { "POST", $"/api/identidade/usuarios/{Qualquer}/destravar-2fa" },
+        { "GET", "/api/auditoria" },
+    };
+
+    [Theory]
+    [MemberData(nameof(Protegidos))]
+    public async Task Sem_token_da_401(string metodo, string rota)
+    {
+        var r = await Chamar(_api.Http(), metodo, rota);
+
+        r.StatusCode.Should().Be(HttpStatusCode.Unauthorized, $"{metodo} {rota}");
+    }
+
+    [Fact]
+    public async Task Token_invalido_da_401()
+    {
+        var r = await _api.Http("nao.e.um.jwt").GetAsync("/api/ingestao/precos");
+
+        r.StatusCode.Should().Be(HttpStatusCode.Unauthorized);
+    }
+
+    // --- abertos ---
+
+    [Fact]
+    public async Task Login_cadastro_e_health_sao_abertos_sem_token()
+    {
+        var http = _api.Http();
+
+        (await http.GetAsync("/health")).StatusCode.Should().Be(HttpStatusCode.OK);
+        // Senha errada: 401 da regra de login (chegou ao endpoint), nao do JwtBearer.
+        var login = await http.PostAsJsonAsync("/api/identidade/login", new { login = "ninguem@teste.dev", senha = "errada123" });
+        login.StatusCode.Should().Be(HttpStatusCode.Unauthorized);
+        (await _api.EntrarAsync("gerente@duplachance.dev", "Gerente@dev123")).Should().NotBeNullOrEmpty();
+        // CPF invalido: 400 da validacao do cadastro (chegou ao endpoint).
+        var cadastro = await http.PostAsJsonAsync("/api/identidade/cadastro", new
+        {
+            login = "x@teste.dev", senha = "senha-forte-123", nome = "X", cpf = "123",
+            dataNascimento = "1990-01-01", chavePix = "x", aceiteRegulamento = true,
+        });
+        cadastro.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+    }
+
+    // --- cliente nas rotas de gestao ---
+
+    public static TheoryData<string, string> Gestao => new()
+    {
+        { "POST", "/api/carteira/creditos" },
+        { "POST", $"/api/bilhetes/{Qualquer}/liquidar" },
+        { "POST", "/api/fechamento" },
+        { "POST", "/api/fechamento/vencer-pendencias" },
+        { "GET", "/api/identidade/clientes" },
+        { "GET", "/api/auditoria" },
+        { "POST", $"/api/carteira/{Qualquer}/bloquear" },
+        { "POST", $"/api/carteira/{Qualquer}/desbloquear" },
+        { "POST", $"/api/carteira/{Qualquer}/quitar-pendencia" },
+        { "POST", "/api/ingestao/atualizar" },
+        { "GET", "/api/risco/parametros" },
+    };
+
+    [Theory]
+    [MemberData(nameof(Gestao))]
+    public async Task Cliente_nas_rotas_de_gestao_da_403(string metodo, string rota)
+    {
+        var cliente = await _api.NovoClienteAsync();
+
+        var r = await Chamar(_api.Http(cliente.Token), metodo, rota);
+
+        r.StatusCode.Should().Be(HttpStatusCode.Forbidden, $"{metodo} {rota}");
+    }
+
+    [Theory]
+    [InlineData("GET", "/api/identidade/clientes")]
+    [InlineData("GET", "/api/auditoria")]
+    [InlineData("GET", "/api/risco/parametros")]
+    public async Task Gerente_e_admin_acessam_as_rotas_de_gestao(string metodo, string rota)
+    {
+        (await Chamar(_api.Http(_api.TokenGerente), metodo, rota)).StatusCode.Should().Be(HttpStatusCode.OK);
+        (await Chamar(_api.Http(_api.TokenAdmin), metodo, rota)).StatusCode.Should().Be(HttpStatusCode.OK);
+    }
+
+    // --- aposta ---
+
+    [Fact]
+    public async Task Gerente_tentando_apostar_da_403()
+    {
+        var corpo = await _api.CorpoApostaAsync(Guid.NewGuid(), 10m);
+
+        var r = await _api.Http(_api.TokenGerente).PostAsJsonAsync("/api/apostas", corpo);
+
+        r.StatusCode.Should().Be(HttpStatusCode.Forbidden);
+    }
+
+    [Fact]
+    public async Task Cliente_aposta_com_o_clienteId_de_outro_no_corpo_e_debita_o_proprio()
+    {
+        var ana = await _api.NovoClienteAsync();
+        var bruno = await _api.NovoClienteAsync();
+        await _api.CreditarAsync(ana.ClienteId, 100m);
+        await _api.CreditarAsync(bruno.ClienteId, 100m);
+
+        var corpo = await _api.CorpoApostaAsync(clienteIdNoCorpo: bruno.ClienteId, valor: 25m);
+        var r = await _api.Http(ana.Token).PostAsJsonAsync("/api/apostas", corpo);
+
+        r.StatusCode.Should().Be(HttpStatusCode.OK, await r.Content.ReadAsStringAsync());
+        (await _api.SaldoAsync(ana.ClienteId)).Should().Be(75m);   // o token manda
+        (await _api.SaldoAsync(bruno.ClienteId)).Should().Be(100m); // o corpo e ignorado
+    }
+
+    // --- dono OU gestao ---
+
+    [Theory]
+    [InlineData("saldo")]
+    [InlineData("conta")]
+    public async Task Cliente_ve_o_proprio_saldo_e_conta_mas_nao_os_de_outro(string recurso)
+    {
+        var ana = await _api.NovoClienteAsync();
+        var bruno = await _api.NovoClienteAsync();
+        var http = _api.Http(ana.Token);
+
+        (await http.GetAsync($"/api/carteira/{ana.ClienteId}/{recurso}")).StatusCode.Should().Be(HttpStatusCode.OK);
+        (await http.GetAsync($"/api/carteira/{bruno.ClienteId}/{recurso}")).StatusCode.Should().Be(HttpStatusCode.Forbidden);
+        (await _api.Http(_api.TokenGerente).GetAsync($"/api/carteira/{bruno.ClienteId}/{recurso}"))
+            .StatusCode.Should().Be(HttpStatusCode.OK);
+    }
+
+    [Fact]
+    public async Task Cliente_pedindo_bilhetes_de_outro_recebe_so_os_proprios()
+    {
+        var ana = await _api.NovoClienteAsync();
+        var bruno = await _api.NovoClienteAsync();
+        await _api.CreditarAsync(ana.ClienteId, 100m);
+        await _api.CreditarAsync(bruno.ClienteId, 100m);
+        var (bilheteAna, _) = await _api.ApostarAsync(ana, 10m);
+        var (bilheteBruno, _) = await _api.ApostarAsync(bruno, 10m);
+
+        var r = await _api.Http(ana.Token).GetAsync($"/api/bilhetes?clienteId={bruno.ClienteId}");
+
+        r.StatusCode.Should().Be(HttpStatusCode.OK);
+        var bilhetes = (await ApiFixture.LerAsync(r)).EnumerateArray().ToList();
+        bilhetes.Should().NotBeEmpty();
+        bilhetes.Should().OnlyContain(b => b.GetProperty("clienteId").GetGuid() == ana.ClienteId);
+        bilhetes.Select(b => b.GetProperty("id").GetGuid()).Should().Contain(bilheteAna).And.NotContain(bilheteBruno);
+
+        // O gerente filtra pelo cliente pedido.
+        var doGerente = await _api.Http(_api.TokenGerente).GetAsync($"/api/bilhetes?clienteId={bruno.ClienteId}");
+        (await ApiFixture.LerAsync(doGerente)).EnumerateArray()
+            .Should().OnlyContain(b => b.GetProperty("clienteId").GetGuid() == bruno.ClienteId);
+    }
+
+    // --- acoes do gerente ---
+
+    [Fact]
+    public async Task Gerente_credita_liquida_bloqueia_desbloqueia_e_quita_pendencia()
+    {
+        var cliente = await _api.NovoClienteAsync();
+        var gerente = _api.Http(_api.TokenGerente);
+
+        // Credita.
+        await _api.CreditarAsync(cliente.ClienteId, 100m);
+        (await _api.SaldoAsync(cliente.ClienteId)).Should().Be(100m);
+
+        // Liquida (perdeu) a aposta do cliente.
+        var (bilhete, selecao) = await _api.ApostarAsync(cliente, 30m);
+        var liquidar = await gerente.PostAsJsonAsync($"/api/bilhetes/{bilhete}/liquidar",
+            new { resultados = new Dictionary<string, string> { [selecao] = "Lost" } });
+        liquidar.StatusCode.Should().Be(HttpStatusCode.OK, await liquidar.Content.ReadAsStringAsync());
+        (await ApiFixture.LerAsync(liquidar)).GetProperty("status").GetString().Should().Be("Perdido");
+
+        // Fechamento: perdeu 30 -> pendencia, conta Pendente. Gerente quita -> Ativa.
+        var fechamento = await gerente.PostAsJsonAsync("/api/fechamento", new { clienteId = cliente.ClienteId });
+        fechamento.StatusCode.Should().Be(HttpStatusCode.OK);
+        (await ApiFixture.LerAsync(fechamento)).GetProperty("novoEstado").GetString().Should().Be("Pendente");
+
+        var quitar = await gerente.PostAsJsonAsync($"/api/carteira/{cliente.ClienteId}/quitar-pendencia", new { });
+        quitar.StatusCode.Should().Be(HttpStatusCode.OK, await quitar.Content.ReadAsStringAsync());
+        (await ApiFixture.LerAsync(quitar)).GetProperty("estado").GetString().Should().Be("Ativa");
+
+        // Bloqueia e desbloqueia.
+        var bloquear = await gerente.PostAsJsonAsync($"/api/carteira/{cliente.ClienteId}/bloquear", new { motivo = "teste de integracao" });
+        bloquear.StatusCode.Should().Be(HttpStatusCode.OK);
+        (await ApiFixture.LerAsync(bloquear)).GetProperty("estado").GetString().Should().Be("Bloqueada");
+
+        var desbloquear = await gerente.PostAsJsonAsync($"/api/carteira/{cliente.ClienteId}/desbloquear", new { });
+        desbloquear.StatusCode.Should().Be(HttpStatusCode.OK);
+        (await ApiFixture.LerAsync(desbloquear)).GetProperty("estado").GetString().Should().Be("Ativa");
+    }
+
+    [Fact]
+    public async Task Cliente_bloqueado_tem_a_aposta_recusada()
+    {
+        var cliente = await _api.NovoClienteAsync();
+        await _api.CreditarAsync(cliente.ClienteId, 100m);
+        (await _api.Http(_api.TokenGerente).PostAsJsonAsync($"/api/carteira/{cliente.ClienteId}/bloquear", new { motivo = "teste" }))
+            .StatusCode.Should().Be(HttpStatusCode.OK);
+
+        var r = await _api.Http(cliente.Token).PostAsJsonAsync("/api/apostas", await _api.CorpoApostaAsync(cliente.ClienteId, 10m));
+
+        r.StatusCode.Should().Be(HttpStatusCode.UnprocessableEntity);
+        (await ApiFixture.LerAsync(r)).GetProperty("motivo").GetString().Should().Be("conta bloqueada");
+        (await _api.SaldoAsync(cliente.ClienteId)).Should().Be(100m);
+    }
+}

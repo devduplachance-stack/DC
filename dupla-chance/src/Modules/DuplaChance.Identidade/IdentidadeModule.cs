@@ -29,6 +29,25 @@ public sealed class IdentidadeModule : IModule
     /// <summary>Codigo do corpo do 401 quando a senha esta certa mas falta (ou falhou) o 2FA: o front pede o codigo.</summary>
     public const string CodigoDoisFatoresObrigatorio = "DoisFatoresObrigatorio";
 
+    /// <summary>Codigo do corpo do 429 quando o 2FA esta bloqueado por excesso de tentativas.</summary>
+    public const string CodigoDoisFatoresBloqueado = "DoisFatoresBloqueado";
+
+    /// <summary>
+    /// Codigo invalido ou senha incorreta: 400. Bloqueado por tentativas: 429. Usuario inexistente: 404.
+    /// Estado errado (ja ativo, nao iniciado, proibido para Admin...): 409.
+    /// </summary>
+    private static JsonHttpResult<ErroIdentidade> ErroDoisFatores(ResultadoDoisFatores r)
+    {
+        var status = r.Falha switch
+        {
+            FalhaDoisFatores.CodigoInvalido or FalhaDoisFatores.SenhaIncorreta => StatusCodes.Status400BadRequest,
+            FalhaDoisFatores.Bloqueado => StatusCodes.Status429TooManyRequests,
+            FalhaDoisFatores.UsuarioNaoEncontrado => StatusCodes.Status404NotFound,
+            _ => StatusCodes.Status409Conflict,
+        };
+        return TypedResults.Json(new ErroIdentidade(r.Falha!.Value.ToString(), r.Mensagem!), statusCode: status);
+    }
+
     public void RegistrarServicos(IServiceCollection services, IConfiguration config)
     {
         services.AddDbContext<IdentidadeDbContext>(o =>
@@ -95,7 +114,8 @@ public sealed class IdentidadeModule : IModule
         {
             var r = autenticacao.Autenticar(req.Login, req.Senha, req.Codigo);
             if (r.Token is { } t)
-                return TypedResults.Ok(new TokenResposta(t.Token, "Bearer", t.ExpiraEm, t.UsuarioId, t.Perfil.ToString(), t.ClientId));
+                return TypedResults.Ok(new TokenResposta(
+                    t.Token, "Bearer", t.ExpiraEm, t.UsuarioId, t.Perfil.ToString(), t.ClientId, t.DeveAtivarDoisFatores));
 
             // E-mail ou senha errados: 401 sem corpo, igual para os dois (nao revela quais e-mails
             // existem nem quem tem 2FA). So quem acertou a senha recebe o 401 do 2FA, com corpo.
@@ -107,11 +127,30 @@ public sealed class IdentidadeModule : IModule
                 FalhaLogin.CodigoInvalido => TypedResults.Json(
                     new ErroIdentidade(CodigoDoisFatoresObrigatorio, "2FA obrigatório: código inválido, expirado ou já usado"),
                     statusCode: StatusCodes.Status401Unauthorized),
+                // Senha certa, mas o 2FA esta travado por excesso de tentativas: 429 com o tempo restante.
+                FalhaLogin.Bloqueado => TypedResults.Json(
+                    new ErroIdentidade(CodigoDoisFatoresBloqueado, r.Mensagem!),
+                    statusCode: StatusCodes.Status429TooManyRequests),
                 _ => TypedResults.Unauthorized(),
             };
         })
             .AllowAnonymous()
-            .Produces<ErroIdentidade>(StatusCodes.Status401Unauthorized);
+            .Produces<ErroIdentidade>(StatusCodes.Status401Unauthorized)
+            .Produces<ErroIdentidade>(StatusCodes.Status429TooManyRequests);
+
+        // Status do 2FA do proprio usuario (lido do sub do token).
+        grupo.MapGet("/2fa/status",
+            Results<Ok<DoisFatoresStatusResposta>, NotFound<ErroIdentidade>, ForbidHttpResult>
+            (ClaimsPrincipal usuario, DoisFatoresService doisFatores) =>
+        {
+            if (usuario.UsuarioIdDoToken() is not { } id)
+                return TypedResults.Forbid();
+            return doisFatores.Ativo(id) is { } ativo
+                ? TypedResults.Ok(new DoisFatoresStatusResposta(ativo))
+                : TypedResults.NotFound(new ErroIdentidade("UsuarioNaoEncontrado", "usuário não encontrado"));
+        })
+            .RequireAuthorization()
+            .Produces(StatusCodes.Status401Unauthorized);
 
         // 2FA do proprio usuario (qualquer perfil logado). Iniciar gera um segredo pendente;
         // confirmar com um codigo dele ativa. Ate confirmar, o login segue sem codigo.
@@ -129,20 +168,68 @@ public sealed class IdentidadeModule : IModule
             .RequireAuthorization()
             .Produces(StatusCodes.Status401Unauthorized);
 
+        // Confirmar: ativa e devolve os codigos de recuperacao (so nesta resposta).
         grupo.MapPost("/2fa/confirmar",
-            Results<Ok<DoisFatoresResposta>, BadRequest<ErroIdentidade>, Conflict<ErroIdentidade>, ForbidHttpResult>
+            Results<Ok<DoisFatoresResposta>, JsonHttpResult<ErroIdentidade>, ForbidHttpResult>
             (ConfirmarDoisFatoresRequest req, ClaimsPrincipal usuario, DoisFatoresService doisFatores) =>
         {
             if (usuario.UsuarioIdDoToken() is not { } id)
                 return TypedResults.Forbid();
             var r = doisFatores.Confirmar(id, req.Codigo);
-            if (r.Sucesso)
-                return TypedResults.Ok(new DoisFatoresResposta(true));
-            var erro = new ErroIdentidade(r.Falha!.Value.ToString(), r.Mensagem!);
-            return r.Falha == FalhaDoisFatores.CodigoInvalido ? TypedResults.BadRequest(erro) : TypedResults.Conflict(erro);
+            return r.Sucesso ? TypedResults.Ok(new DoisFatoresResposta(true, r.CodigosRecuperacao!)) : ErroDoisFatores(r);
         })
             .RequireAuthorization()
-            .Produces(StatusCodes.Status401Unauthorized);
+            .ProducesErrosDoisFatores();
+
+        // Regenera os codigos de recuperacao (exige um TOTP atual). Os antigos deixam de valer.
+        grupo.MapPost("/2fa/codigos-recuperacao",
+            Results<Ok<CodigosRecuperacaoResposta>, JsonHttpResult<ErroIdentidade>, ForbidHttpResult>
+            (RegenerarCodigosRequest req, ClaimsPrincipal usuario, DoisFatoresService doisFatores) =>
+        {
+            if (usuario.UsuarioIdDoToken() is not { } id)
+                return TypedResults.Forbid();
+            var r = doisFatores.RegenerarCodigosRecuperacao(id, req.Codigo);
+            return r.Sucesso ? TypedResults.Ok(new CodigosRecuperacaoResposta(r.CodigosRecuperacao!)) : ErroDoisFatores(r);
+        })
+            .RequireAuthorization()
+            .ProducesErrosDoisFatores();
+
+        // O proprio usuario desliga o 2FA: senha atual + codigo (TOTP ou recuperacao).
+        grupo.MapPost("/2fa/desativar",
+            Results<Ok<DoisFatoresStatusResposta>, JsonHttpResult<ErroIdentidade>, ForbidHttpResult>
+            (DesativarDoisFatoresRequest req, ClaimsPrincipal usuario, DoisFatoresService doisFatores) =>
+        {
+            if (usuario.Ator() is not { } ator)
+                return TypedResults.Forbid();
+            var r = doisFatores.Desativar(ator.UsuarioId, req.Senha, req.Codigo, ator);
+            return r.Sucesso ? TypedResults.Ok(new DoisFatoresStatusResposta(false)) : ErroDoisFatores(r);
+        })
+            .RequireAuthorization()
+            .ProducesErrosDoisFatores();
+
+        // So Admin: reseta o 2FA de outro usuario (perdeu o celular e os codigos).
+        grupo.MapPost("/usuarios/{usuarioId:guid}/resetar-2fa", [Authorize(Roles = Perfis.Admin)]
+            Results<Ok<DoisFatoresStatusResposta>, JsonHttpResult<ErroIdentidade>, ForbidHttpResult>
+            (Guid usuarioId, ClaimsPrincipal usuario, DoisFatoresService doisFatores) =>
+        {
+            if (usuario.Ator() is not { } admin)
+                return TypedResults.Forbid();
+            var r = doisFatores.Resetar(usuarioId, admin);
+            return r.Sucesso ? TypedResults.Ok(new DoisFatoresStatusResposta(false)) : ErroDoisFatores(r);
+        })
+            .ProducesErrosDoisFatores()
+            .Produces(StatusCodes.Status403Forbidden)
+            .Produces<ErroIdentidade>(StatusCodes.Status404NotFound);
+
+        // So Admin: destrava quem ficou bloqueado por tentativas de codigo.
+        grupo.MapPost("/usuarios/{usuarioId:guid}/destravar-2fa", [Authorize(Roles = Perfis.Admin)]
+            Results<Ok<DestravarDoisFatoresResposta>, NotFound<ErroIdentidade>>
+            (Guid usuarioId, DoisFatoresService doisFatores) =>
+                doisFatores.Destravar(usuarioId) is { } estava
+                    ? TypedResults.Ok(new DestravarDoisFatoresResposta(estava))
+                    : TypedResults.NotFound(new ErroIdentidade("UsuarioNaoEncontrado", "usuário não encontrado")))
+            .Produces(StatusCodes.Status401Unauthorized)
+            .Produces(StatusCodes.Status403Forbidden);
 
         // SO DEV, sem autenticacao: o codigo TOTP atual de um usuario, para testar o login sem app.
         // Fora de Development a rota nem existe.
@@ -161,7 +248,7 @@ public sealed class IdentidadeModule : IModule
         // Sem token: 401. Token de Cliente: 403.
         grupo.MapGet("/clientes", [Authorize(Roles = Perfis.Gestao)] (ClientesConsulta consulta) =>
                 TypedResults.Ok(consulta.ListarClientes()
-                    .Select(c => new ClienteResposta(c.ClientId, c.Nome, c.Email, c.Cpf, c.CadastradoEm))
+                    .Select(c => new ClienteResposta(c.ClientId, c.UsuarioId, c.Nome, c.Email, c.Cpf, c.CadastradoEm))
                     .ToList()))
             .Produces(StatusCodes.Status401Unauthorized)
             .Produces(StatusCodes.Status403Forbidden);
@@ -181,4 +268,14 @@ public sealed class IdentidadeModule : IModule
             .Produces(StatusCodes.Status401Unauthorized)
             .Produces(StatusCodes.Status403Forbidden);
     }
+}
+
+internal static class ErrosDoisFatoresOpenApi
+{
+    /// <summary>Documenta as respostas de erro dos endpoints do 2FA no OpenAPI.</summary>
+    public static RouteHandlerBuilder ProducesErrosDoisFatores(this RouteHandlerBuilder b) => b
+        .Produces(StatusCodes.Status401Unauthorized)
+        .Produces<ErroIdentidade>(StatusCodes.Status400BadRequest)
+        .Produces<ErroIdentidade>(StatusCodes.Status409Conflict)
+        .Produces<ErroIdentidade>(StatusCodes.Status429TooManyRequests);
 }
