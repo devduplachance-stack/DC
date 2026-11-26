@@ -50,12 +50,14 @@ public sealed class DoisFatoresService
     private readonly IRegistroAuditoria? _auditoria;
     private readonly IPasswordHasher<Usuario> _hasher;
     private readonly ILogger _log;
+    private readonly ProtecaoSegredoTotp _protecao;
 
     /// <param name="auditoria">Trilha de auditoria (desativar e resetar). Sem ela (testes de regra), nada e auditado.</param>
     public DoisFatoresService(
         IdentidadeDbContext db, TimeProvider? relogio = null, IRegistroAuditoria? auditoria = null,
-        IPasswordHasher<Usuario>? hasher = null, ILogger<DoisFatoresService>? log = null)
+        IPasswordHasher<Usuario>? hasher = null, ILogger<DoisFatoresService>? log = null, ProtecaoSegredoTotp? protecao = null)
     {
+        _protecao = protecao ?? ProtecaoSegredoTotp.EmMemoria;
         _db = db;
         _relogio = relogio ?? TimeProvider.System;
         _auditoria = auditoria;
@@ -73,7 +75,7 @@ public sealed class DoisFatoresService
             return ResultadoDoisFatores.Falhou(FalhaDoisFatores.JaAtivo, "o 2FA já está ativo");
 
         var segredo = CodigoTotp.NovoSegredo();
-        usuario.IniciarTotp(segredo);
+        usuario.IniciarTotp(segredo, _protecao); // grava cifrado; o claro so volta nesta resposta
         _db.SaveChanges();
         return ResultadoDoisFatores.Ok(new TotpIniciado(segredo, CodigoTotp.UriOtpAuth(usuario.Login, segredo)));
     }
@@ -154,7 +156,7 @@ public sealed class DoisFatoresService
                 : ResultadoDoisFatores.Falhou(FalhaDoisFatores.SenhaIncorreta, "senha incorreta");
         }
 
-        var r = SegundoFator.Verificar(_db, usuario, codigo, agora, aceitarRecuperacao: true);
+        var r = SegundoFator.Verificar(_db, usuario, codigo, agora, aceitarRecuperacao: true, _protecao);
         if (r != ResultadoSegundoFator.Aceito)
             return r == ResultadoSegundoFator.Bloqueado || usuario.SegundoFatorBloqueado(agora)
                 ? ResultadoDoisFatores.Falhou(FalhaDoisFatores.Bloqueado, SegundoFator.MensagemBloqueio(usuario, agora))
@@ -224,7 +226,7 @@ public sealed class DoisFatoresService
     /// <summary>Confere o TOTP com o limite de tentativas. Aceito: null; senao, a falha pronta.</summary>
     private ResultadoDoisFatores? Conferir(Usuario usuario, string? codigo, DateTimeOffset agora)
     {
-        var r = SegundoFator.Verificar(_db, usuario, codigo, agora, aceitarRecuperacao: false);
+        var r = SegundoFator.Verificar(_db, usuario, codigo, agora, aceitarRecuperacao: false, _protecao);
         if (r == ResultadoSegundoFator.Aceito)
             return null;
         return r == ResultadoSegundoFator.Bloqueado || usuario.SegundoFatorBloqueado(agora)
@@ -240,7 +242,7 @@ public sealed class DoisFatoresService
     {
         var normalizado = Usuario.NormalizarLogin(login);
         var usuario = _db.Usuarios.SingleOrDefault(u => u.Login == normalizado);
-        if (usuario?.TotpSegredo is not { } segredo)
+        if (_protecao.Revelar(usuario?.TotpSegredo) is not { } segredo)
             return null;
 
         var agora = _relogio.GetUtcNow();

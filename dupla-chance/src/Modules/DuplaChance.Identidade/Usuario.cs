@@ -31,7 +31,10 @@ public sealed class Usuario
 
     // ---- 2FA (TOTP) ----
 
-    /// <summary>Segredo TOTP em base32. Preenchido no "iniciar"; so vale no login depois de confirmado.</summary>
+    /// <summary>
+    /// Segredo TOTP CIFRADO (Data Protection; o base32 em claro nunca vai para o banco). Preenchido no
+    /// "iniciar"; so vale no login depois de confirmado. Para usar: ProtecaoSegredoTotp.Revelar.
+    /// </summary>
     public string? TotpSegredo { get; private set; }
 
     /// <summary>2FA ativo: o login exige o codigo TOTP depois da senha.</summary>
@@ -65,11 +68,11 @@ public sealed class Usuario
     }
 
     /// <summary>Guarda um segredo novo, pendente ate confirmar. Com 2FA ja ativo: erro (nao troca o segredo em uso).</summary>
-    internal void IniciarTotp(string segredo)
+    internal void IniciarTotp(string segredoClaro, ProtecaoSegredoTotp protecao)
     {
         if (TotpAtivo)
             throw new InvalidOperationException("O 2FA ja esta ativo.");
-        TotpSegredo = segredo;
+        TotpSegredo = protecao.Proteger(segredoClaro);
         TotpUltimoPasso = null;
     }
 
@@ -89,9 +92,10 @@ public sealed class Usuario
     /// Confere o codigo contra o segredo e impede reuso: so aceita um passo posterior ao ultimo
     /// usado. Valido: registra o passo. Sem segredo, codigo invalido ou ja usado: false.
     /// </summary>
-    internal bool UsarCodigoTotp(string? codigo, DateTimeOffset agora)
+    internal bool UsarCodigoTotp(string? codigo, DateTimeOffset agora, ProtecaoSegredoTotp protecao)
     {
-        if (TotpSegredo is null || CodigoTotp.Verificar(TotpSegredo, codigo, agora) is not { } passo)
+        // Segredo que nao decifra (chave perdida) conta como codigo invalido.
+        if (protecao.Revelar(TotpSegredo) is not { } segredo || CodigoTotp.Verificar(segredo, codigo, agora) is not { } passo)
             return false;
         if (TotpUltimoPasso is { } ultimo && passo <= ultimo)
             return false;

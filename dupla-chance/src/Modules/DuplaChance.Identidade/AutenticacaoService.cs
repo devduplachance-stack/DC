@@ -66,13 +66,17 @@ public sealed class AutenticacaoService
     private static readonly string HashFantasma =
         new PasswordHasher<Usuario>().HashPassword(null!, Guid.NewGuid().ToString());
 
+    private readonly ProtecaoSegredoTotp _protecao;
+
     public AutenticacaoService(
-        IdentidadeDbContext db, IOptions<OpcoesJwt> jwt, TimeProvider? relogio = null, IPasswordHasher<Usuario>? hasher = null)
+        IdentidadeDbContext db, IOptions<OpcoesJwt> jwt, TimeProvider? relogio = null, IPasswordHasher<Usuario>? hasher = null,
+        ProtecaoSegredoTotp? protecao = null)
     {
         _db = db;
         _jwt = jwt.Value;
         _relogio = relogio ?? TimeProvider.System;
         _hasher = hasher ?? new PasswordHasher<Usuario>();
+        _protecao = protecao ?? ProtecaoSegredoTotp.EmMemoria;
     }
 
     /// <summary>
@@ -112,7 +116,7 @@ public sealed class AutenticacaoService
             if (string.IsNullOrWhiteSpace(codigo))
                 return ResultadoLogin.Falhou(FalhaLogin.CodigoObrigatorio);
 
-            switch (SegundoFator.Verificar(_db, usuario, codigo, agora, aceitarRecuperacao: true))
+            switch (SegundoFator.Verificar(_db, usuario, codigo, agora, aceitarRecuperacao: true, _protecao))
             {
                 case ResultadoSegundoFator.Bloqueado:
                     return ResultadoLogin.Falhou(FalhaLogin.Bloqueado, SegundoFator.MensagemBloqueio(usuario, agora));

@@ -100,6 +100,10 @@ if (app.Environment.IsDevelopment())
 app.UseAuthentication();
 app.UseAuthorization();
 
+// Rate limiter nativo: aplica as politicas declaradas nos endpoints (ex.: login por IP).
+// Atras de proxy, configurar o ForwardedHeaders (X-Forwarded-For) ANTES desta linha.
+app.UseRateLimiter();
+
 app.MapHealthChecks("/health");
 app.MapGet("/", () => Results.Ok(new { app = "Dupla Chance API", status = "ok", ambiente = "teste" }));
 

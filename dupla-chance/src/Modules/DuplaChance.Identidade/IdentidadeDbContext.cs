@@ -19,7 +19,8 @@ public sealed class IdentidadeDbContext : DbContext
         u.Property(x => x.Login).HasMaxLength(254).IsRequired();
         u.Property(x => x.SenhaHash).IsRequired();
         u.HasIndex(x => x.Login).IsUnique();
-        u.Property(x => x.TotpSegredo).HasMaxLength(64);
+        // Cifrado pelo Data Protection (bem maior que o base32 de 32 caracteres).
+        u.Property(x => x.TotpSegredo).HasMaxLength(512);
 
         // Codigos de recuperacao do 2FA: so o hash (SHA-256 hex) de cada um.
         var r = b.Entity<CodigoRecuperacao>();

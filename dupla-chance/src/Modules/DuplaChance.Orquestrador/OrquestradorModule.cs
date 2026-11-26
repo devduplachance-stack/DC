@@ -73,12 +73,9 @@ public sealed class OrquestradorModule : IModule
             return r.Status == PlacementStatus.Recusada ? TypedResults.UnprocessableEntity(corpo) : TypedResults.Ok(corpo);
         }).WithTags("Apostas");
 
-        // ---- So em dev ----
-        // Em producao a liquidacao nao e chamada a mao: vira o fluxo do gerente no back-office
-        // (com auditoria) e a apuracao automatica pelos resultados do feed.
+        // Bilhetes (dono ou gestao) e liquidacao pelo gerente (auditada): em todos os ambientes. A
+        // apuracao automatica pelos resultados do feed entra depois, ao lado desta liquidacao manual.
         var ambiente = endpoints.ServiceProvider.GetRequiredService<IHostEnvironment>();
-        if (!ambiente.IsDevelopment())
-            return;
 
         // Gerente/Admin: qualquer cliente (clienteId opcional). Cliente: so os proprios, qualquer que
         // seja o clienteId pedido.
@@ -113,7 +110,10 @@ public sealed class OrquestradorModule : IModule
                 b.LiquidadoEm,
                 b.Selecoes.Select(s => new BilheteSelecaoResposta(s.SelectionId, s.MarketId, s.FixtureId, s.Odd)).ToList()))
                 .ToList());
-        }).RequireAuthorization().WithTags("Bilhetes (dev)");
+        })
+            .RequireAuthorization()
+            .Produces(StatusCodes.Status401Unauthorized)
+            .WithTags("Bilhetes");
 
         endpoints.MapPost("/api/bilhetes/{bilheteId:guid}/liquidar", [Authorize(Roles = Perfis.Gestao)]
             Results<Ok<LiquidacaoResposta>, NotFound<ErroOrquestrador>, BadRequest<ErroOrquestrador>>
@@ -121,6 +121,9 @@ public sealed class OrquestradorModule : IModule
         {
             if (req.Resultados is null || req.Resultados.Count == 0)
                 return TypedResults.BadRequest(new ErroOrquestrador("informe o resultado de cada seleção (Won ou Lost)"));
+            // liquidadoEm retroativo so em dev: em producao jogaria o resultado numa semana ja fechada.
+            if (req.LiquidadoEm is not null && !ambiente.IsDevelopment())
+                return TypedResults.BadRequest(new ErroOrquestrador("'liquidadoEm' só é aceito em desenvolvimento"));
 
             var resultados = new Dictionary<SelectionId, SettlementResult>();
             foreach (var (selecao, valor) in req.Resultados)
@@ -146,13 +149,16 @@ public sealed class OrquestradorModule : IModule
             {
                 return TypedResults.BadRequest(new ErroOrquestrador(ex.Message));
             }
-        }).WithTags("Bilhetes (dev)");
+        })
+            .Produces(StatusCodes.Status401Unauthorized)
+            .Produces(StatusCodes.Status403Forbidden)
+            .WithTags("Bilhetes");
     }
 }
 
 /// <summary>
-/// Corpo do POST /api/bilhetes/{id}/liquidar (dev): resultado por SelectionId ("Won" ou "Lost")
-/// e, opcional, o instante da liquidacao (padrao: agora).
+/// Corpo do POST /api/bilhetes/{id}/liquidar: resultado por SelectionId ("Won" ou "Lost") e, so em
+/// Development, o instante da liquidacao (padrao: agora).
 /// </summary>
 public sealed record LiquidarRequest(Dictionary<string, string>? Resultados, DateTimeOffset? LiquidadoEm);
 

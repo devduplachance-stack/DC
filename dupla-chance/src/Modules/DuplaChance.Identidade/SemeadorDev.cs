@@ -54,6 +54,7 @@ internal sealed class SemeadorDev : IHostedService
             using var escopo = _sp.CreateScope();
             var db = escopo.ServiceProvider.GetRequiredService<IdentidadeDbContext>();
             var cadastro = escopo.ServiceProvider.GetRequiredService<CadastroService>();
+            var protecao = escopo.ServiceProvider.GetRequiredService<ProtecaoSegredoTotp>();
             foreach (var s in _sementes.Value.Usuarios)
             {
                 var login = Usuario.NormalizarLogin(s.Login);
@@ -62,7 +63,7 @@ internal sealed class SemeadorDev : IHostedService
                 var usuario = cadastro.CriarUsuario(login, s.Senha, s.Perfil, _relogio.GetUtcNow());
                 if (!string.IsNullOrWhiteSpace(s.TotpSegredo))
                 {
-                    usuario.IniciarTotp(s.TotpSegredo.Trim());
+                    usuario.IniciarTotp(s.TotpSegredo.Trim(), protecao); // segredo logico fixo, gravado cifrado
                     usuario.AtivarTotp();
                 }
                 db.Usuarios.Add(usuario);

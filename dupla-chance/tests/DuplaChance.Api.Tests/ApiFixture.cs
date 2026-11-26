@@ -6,6 +6,7 @@ using DuplaChance.Identidade;
 using FluentAssertions;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.Extensions.Configuration;
 using Xunit;
 
 namespace DuplaChance.Api.Tests;
@@ -38,8 +39,24 @@ public sealed class ApiFixture : IAsyncLifetime
         // Sem Redis nos testes: valor em branco desliga a checagem de saude dele (Program a pula),
         // senao /health esperaria o timeout do Redis. Lido antes do host subir, por isso variavel de ambiente.
         Environment.SetEnvironmentVariable("ConnectionStrings__Redis", " ");
-        _fabrica = new WebApplicationFactory<Program>().WithWebHostBuilder(b => b.UseEnvironment("Development"));
+        _fabrica = CriarFabrica(limiteLoginPorIp: 100_000);
     }
+
+    /// <summary>
+    /// Fabrica da API em Development. O rate limit do login por IP e FOLGADO por padrao: a suite inteira
+    /// loga muitas vezes do mesmo "IP" (o TestServer nao tem IP remoto). O teste do rate limit pede um
+    /// limite baixo.
+    /// </summary>
+    public static WebApplicationFactory<Program> CriarFabrica(int limiteLoginPorIp, int janelaSegundos = 60)
+        => new WebApplicationFactory<Program>().WithWebHostBuilder(b =>
+        {
+            b.UseEnvironment("Development");
+            b.ConfigureAppConfiguration((_, c) => c.AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["LimiteLogin:Requisicoes"] = limiteLoginPorIp.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                ["LimiteLogin:JanelaSegundos"] = janelaSegundos.ToString(System.Globalization.CultureInfo.InvariantCulture),
+            }));
+        });
 
     public string TokenGerente { get; private set; } = "";
     public string TokenAdmin { get; private set; } = "";

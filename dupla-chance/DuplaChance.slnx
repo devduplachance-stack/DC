@@ -1,2 +1,20 @@
 <Solution>
+  <Folder Name="/src/">
+    <Project Path="src/DuplaChance.Api/DuplaChance.Api.csproj" />
+    <Project Path="src/DuplaChance.Seguranca/DuplaChance.Seguranca.csproj" />
+    <Project Path="src/DuplaChance.Shared/DuplaChance.Shared.csproj" />
+  </Folder>
+  <Folder Name="/src/Modules/">
+    <Project Path="src/Modules/DuplaChance.Auditoria/DuplaChance.Auditoria.csproj" />
+    <Project Path="src/Modules/DuplaChance.BackOffice/DuplaChance.BackOffice.csproj" />
+    <Project Path="src/Modules/DuplaChance.Carteira/DuplaChance.Carteira.csproj" />
+    <Project Path="src/Modules/DuplaChance.Identidade/DuplaChance.Identidade.csproj" />
+    <Project Path="src/Modules/DuplaChance.Ingestao/DuplaChance.Ingestao.csproj" />
+    <Project Path="src/Modules/DuplaChance.Orquestrador/DuplaChance.Orquestrador.csproj" />
+    <Project Path="src/Modules/DuplaChance.Risco/DuplaChance.Risco.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/DuplaChance.Api.Tests/DuplaChance.Api.Tests.csproj" />
+    <Project Path="tests/DuplaChance.Tests/DuplaChance.Tests.csproj" />
+  </Folder>
 </Solution>

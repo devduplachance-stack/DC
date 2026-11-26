@@ -27,12 +27,13 @@ public static class SegundoFator
     /// recusa sem conferir nem contar.
     /// </summary>
     public static ResultadoSegundoFator Verificar(
-        IdentidadeDbContext db, Usuario usuario, string? codigo, DateTimeOffset agora, bool aceitarRecuperacao)
+        IdentidadeDbContext db, Usuario usuario, string? codigo, DateTimeOffset agora, bool aceitarRecuperacao,
+        ProtecaoSegredoTotp protecao)
     {
         if (usuario.SegundoFatorBloqueado(agora))
             return ResultadoSegundoFator.Bloqueado;
 
-        var aceito = usuario.UsarCodigoTotp(codigo, agora)
+        var aceito = usuario.UsarCodigoTotp(codigo, agora, protecao)
                      || (aceitarRecuperacao && UsarCodigoRecuperacao(db, usuario, codigo, agora));
         if (aceito)
             usuario.ZerarFalhasSegundoFator();

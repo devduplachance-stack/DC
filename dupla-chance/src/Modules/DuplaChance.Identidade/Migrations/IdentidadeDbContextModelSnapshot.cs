@@ -123,8 +123,8 @@ namespace DuplaChance.Identidade.Migrations
                         .HasColumnType("integer");
 
                     b.Property<string>("TotpSegredo")
-                        .HasMaxLength(64)
-                        .HasColumnType("character varying(64)");
+                        .HasMaxLength(512)
+                        .HasColumnType("character varying(512)");
 
                     b.Property<long?>("TotpUltimoPasso")
                         .HasColumnType("bigint");

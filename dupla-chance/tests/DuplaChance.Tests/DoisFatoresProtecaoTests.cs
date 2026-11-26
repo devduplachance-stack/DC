@@ -54,7 +54,7 @@ public sealed class DoisFatoresProtecaoTests : IDisposable
         using (var db = _banco.NovoContexto())
         {
             var u = db.Usuarios.Find(id)!;
-            typeof(Usuario).GetProperty(nameof(Usuario.TotpSegredo))!.SetValue(u, Segredo);
+            typeof(Usuario).GetProperty(nameof(Usuario.TotpSegredo))!.SetValue(u, ProtecaoSegredoTotp.EmMemoria.Proteger(Segredo));
             db.SaveChanges();
         }
         return (id, r.CodigosRecuperacao!);

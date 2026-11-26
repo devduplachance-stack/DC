@@ -35,7 +35,7 @@ public sealed class DoisFatoresTests : IDisposable
         var u = new CadastroService(db).CriarUsuario(login, senha, perfil, Agora.AddDays(-1));
         if (segredoAtivo is not null)
         {
-            u.IniciarTotp(segredoAtivo);
+            u.IniciarTotp(segredoAtivo, ProtecaoSegredoTotp.EmMemoria);
             u.AtivarTotp();
         }
         db.Usuarios.Add(u);
@@ -106,7 +106,8 @@ public sealed class DoisFatoresTests : IDisposable
 
         var u = Recarregar(id);
         u.TotpAtivo.Should().BeTrue();
-        u.TotpSegredo.Should().Be(iniciado.Segredo);
+        u.TotpSegredo.Should().NotBe(iniciado.Segredo); // gravado cifrado
+        ProtecaoSegredoTotp.EmMemoria.Revelar(u.TotpSegredo).Should().Be(iniciado.Segredo);
     }
 
     [Fact]
@@ -135,7 +136,7 @@ public sealed class DoisFatoresTests : IDisposable
         var id = CriarUsuario("admin@exemplo.com", "Admin@dev123", Perfil.Admin, SegredoDev);
 
         DoisFatores().Iniciar(id).Falha.Should().Be(FalhaDoisFatores.JaAtivo);
-        Recarregar(id).TotpSegredo.Should().Be(SegredoDev);
+        ProtecaoSegredoTotp.EmMemoria.Revelar(Recarregar(id).TotpSegredo).Should().Be(SegredoDev);
     }
 
     [Fact]

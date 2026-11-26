@@ -4,6 +4,7 @@ using DuplaChance.Shared.Modules;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.HttpResults;
 using Microsoft.AspNetCore.Identity;
@@ -63,6 +64,15 @@ public sealed class IdentidadeModule : IModule
         services.AddScoped<CadastroService>();
         services.AddScoped<AutenticacaoService>();
         services.AddScoped<DoisFatoresService>();
+
+        // Segredo TOTP cifrado no banco. Chaves do Data Protection: em producao, configurar um store
+        // persistente e compartilhado (ver ProtecaoSegredoTotp); aqui ficam no local padrao do ambiente.
+        services.AddDataProtection();
+        services.AddSingleton<ProtecaoSegredoTotp>();
+
+        // Rate limit por IP no login (limites na secao LimiteLogin).
+        services.Configure<OpcoesLimiteLogin>(config.GetSection(OpcoesLimiteLogin.Secao));
+        services.AddLimiteLogin();
         services.AddScoped<ClientesConsulta>();
 
         // Sem Jwt:Chave (ou curta demais) a API nao sobe: em producao ela vem de secret.
@@ -135,6 +145,7 @@ public sealed class IdentidadeModule : IModule
             };
         })
             .AllowAnonymous()
+            .RequireRateLimiting(LimiteLogin.Politica) // 429 por IP; o lockout do 2FA e por usuario
             .Produces<ErroIdentidade>(StatusCodes.Status401Unauthorized)
             .Produces<ErroIdentidade>(StatusCodes.Status429TooManyRequests);
 
@@ -231,8 +242,8 @@ public sealed class IdentidadeModule : IModule
             .Produces(StatusCodes.Status401Unauthorized)
             .Produces(StatusCodes.Status403Forbidden);
 
-        // SO DEV, sem autenticacao: o codigo TOTP atual de um usuario, para testar o login sem app.
-        // Fora de Development a rota nem existe.
+        // ESTRITAMENTE DEV, sem autenticacao: o codigo TOTP atual de um usuario, para testar o login sem
+        // app. Expor isto fora de dev anularia o 2FA: a rota nem existe em outros ambientes.
         if (endpoints.ServiceProvider.GetRequiredService<IHostEnvironment>().IsDevelopment())
         {
             grupo.MapGet("/2fa/codigo-dev",

@@ -68,7 +68,8 @@ public sealed class IngestaoModule : IModule
             .RequireAuthorization()
             .WithTags("Ingestao");
 
-        // Refazer o seed: so em dev, so gestao.
+        // So em Development (gestao): refazer a carga de precos a mao. Em producao a atualizacao vira um
+        // JOB (worker de polling da fonte real), nao um endpoint.
         var ambiente = endpoints.ServiceProvider.GetRequiredService<IHostEnvironment>();
         if (ambiente.IsDevelopment())
         {

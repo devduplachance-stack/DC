@@ -110,11 +110,7 @@ public sealed class CarteiraModule : IModule
             .Produces(StatusCodes.Status403Forbidden)
             .WithTags("Carteira");
 
-        // So em dev: liberar credito (gestao), ver saldo (dono ou gestao) e fechar semana (gestao).
-        var ambiente = endpoints.ServiceProvider.GetRequiredService<IHostEnvironment>();
-        if (!ambiente.IsDevelopment())
-            return;
-
+        // Credito (gestao) e saldo (dono ou gestao): funcionalidade real, em todos os ambientes.
         endpoints.MapPost("/api/carteira/creditos", [Authorize(Roles = Perfis.Gestao)]
             Results<Ok<SaldoResposta>, BadRequest<ErroCarteira>, ForbidHttpResult>
             (LiberarCreditoRequest req, ClaimsPrincipal usuario, CreditoService creditos, WalletService carteira, TimeProvider relogio) =>
@@ -127,7 +123,10 @@ public sealed class CarteiraModule : IModule
             // Credita e audita (CreditoLiberado) so se essa liberacao ainda nao existia.
             creditos.Liberar(req.ClienteId, req.Valor, req.IdLiberacao ?? Guid.NewGuid().ToString("N"), ator, relogio.GetUtcNow());
             return TypedResults.Ok(new SaldoResposta(req.ClienteId, carteira.SaldoDisponivel(new ClientId(req.ClienteId)).Amount));
-        }).WithTags("Carteira (dev)");
+        })
+            .Produces(StatusCodes.Status401Unauthorized)
+            .Produces(StatusCodes.Status403Forbidden)
+            .WithTags("Carteira");
 
         // Dono OU gestao: o Cliente so ve o proprio saldo (clientId da rota = clientId do token).
         endpoints.MapGet("/api/carteira/{clienteId:guid}/saldo",
@@ -136,7 +135,15 @@ public sealed class CarteiraModule : IModule
                     ? TypedResults.Ok(new SaldoResposta(clienteId, carteira.SaldoDisponivel(new ClientId(clienteId)).Amount))
                     : TypedResults.Forbid())
             .RequireAuthorization()
-            .WithTags("Carteira (dev)");
+            .Produces(StatusCodes.Status401Unauthorized)
+            .WithTags("Carteira");
+
+        // ---- So em Development ----
+        // Fechamento e vencimento de pendencias viram JOBS AGENDADOS em producao (por isso auditam com
+        // o ator Sistema). Aqui ficam como gatilhos manuais, para testar o ciclo sem esperar o relogio.
+        var ambiente = endpoints.ServiceProvider.GetRequiredService<IHostEnvironment>();
+        if (!ambiente.IsDevelopment())
+            return;
 
         // Em producao o fechamento nao e chamado a mao: vira um job agendado (domingo 23:59 de
         // Brasilia, para todos os clientes), com o resultado acompanhado pelo gerente no back-office.
