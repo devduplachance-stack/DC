@@ -3,22 +3,43 @@ using DuplaChance.Shared.Domain;
 namespace DuplaChance.Ingestao;
 
 /// <summary>
-/// Feed simulado para dev e testes: tres jogos do Brasileirao, cada um com 1X2, Ambas Marcam e
-/// Over/Under 2.5, todos abertos, com precos plausiveis (margem de casa de 5% a 8%).
-/// Ids legiveis para testar no Swagger: jogo "fla-cor", mercado "fla-cor:1x2",
-/// selecao "fla-cor:1x2:casa".
+/// Feed simulado para dev e testes: oito jogos do Brasileirao, cada um com sete mercados, todos
+/// abertos, com precos plausiveis e coerentes entre si.
+///
+/// Ids legiveis, sempre {jogo}:{mercado}:{selecao}, para testar no Swagger: jogo "fla-cor", mercado
+/// "fla-cor:1x2", selecao "fla-cor:1x2:casa".
+///
+/// Mercados por jogo:
+/// - "1x2" Resultado final (casa / empate / fora): odds da tabela;
+/// - "dupla_chance" Dupla chance (1x / 12 / x2): derivada do 1X2 (soma das probabilidades sem a
+///   margem), por isso sempre mais baixa que as odds que ela cobre;
+/// - "ambas_marcam" (sim / nao): odds da tabela;
+/// - "total_gols_1.5", "total_gols_2.5", "total_gols_3.5" (mais / menos) e "faixa_gols"
+///   (0-1 / 2-3 / 4+): derivados de uma Poisson com os gols esperados do jogo, entao as linhas sao
+///   consistentes (quanto mais alta a linha, mais cara o "mais").
+/// Margem de casa de 6% a 8% em cada mercado.
 /// </summary>
 public sealed class FeedSimulado : IOddsFeedSource
 {
     private const string Competicao = "brasileirao-serie-a";
 
-    // jogo, mandante, visitante, dias ate o jogo, 1X2 (casa/empate/fora), ambas marcam (sim/nao), gols 2.5 (mais/menos)
+    /// <summary>Margem da casa nos mercados derivados de 2 opcoes (dupla chance usa a mesma, por selecao).</summary>
+    private const double MargemDuasOpcoes = 0.06;
+    private const double MargemTresOpcoes = 0.08;
+
+    // jogo, mandante, visitante, dias ate o jogo, 1X2 (casa/empate/fora), ambas marcam (sim/nao),
+    // gols esperados no jogo (media da Poisson dos totais de gols)
     private static readonly (string Id, string Mandante, string Visitante, int Dias,
-        decimal Casa, decimal Empate, decimal Fora, decimal Sim, decimal Nao, decimal Mais, decimal Menos)[] Jogos =
+        decimal Casa, decimal Empate, decimal Fora, decimal Sim, decimal Nao, double GolsEsperados)[] Jogos =
     {
-        ("fla-cor", "Flamengo", "Corinthians", 1, 1.85m, 3.40m, 4.50m, 1.90m, 1.85m, 2.05m, 1.75m),
-        ("pal-sao", "Palmeiras", "São Paulo", 2, 2.10m, 3.20m, 3.60m, 2.00m, 1.75m, 2.20m, 1.65m),
-        ("gre-int", "Grêmio", "Internacional", 3, 2.40m, 3.10m, 3.00m, 1.80m, 1.95m, 2.10m, 1.70m),
+        ("fla-cor", "Flamengo", "Corinthians", 1, 1.85m, 3.40m, 4.50m, 1.90m, 1.85m, 2.6),
+        ("pal-sao", "Palmeiras", "São Paulo", 2, 2.10m, 3.20m, 3.60m, 2.00m, 1.75m, 2.4),
+        ("gre-int", "Grêmio", "Internacional", 3, 2.40m, 3.10m, 3.00m, 1.80m, 1.95m, 2.5),
+        ("cam-cru", "Atlético-MG", "Cruzeiro", 3, 2.05m, 3.30m, 3.70m, 1.85m, 1.90m, 2.5),
+        ("bah-vit", "Bahia", "Vitória", 4, 1.95m, 3.30m, 4.10m, 1.95m, 1.80m, 2.3),
+        ("for-cea", "Fortaleza", "Ceará", 4, 2.00m, 3.20m, 3.90m, 2.05m, 1.72m, 2.2),
+        ("bot-flu", "Botafogo", "Fluminense", 5, 2.20m, 3.20m, 3.30m, 1.88m, 1.88m, 2.5),
+        ("san-vas", "Santos", "Vasco", 6, 2.25m, 3.30m, 3.10m, 1.83m, 1.93m, 2.7),
     };
 
     private readonly TimeProvider _relogio;
@@ -55,12 +76,57 @@ public sealed class FeedSimulado : IOddsFeedSource
 
             Mercado("1x2", "Resultado final",
                 ("casa", j.Mandante, j.Casa), ("empate", "Empate", j.Empate), ("fora", j.Visitante, j.Fora));
+
+            // Probabilidades "justas" do 1X2 (tira a margem normalizando) -> dupla chance.
+            var (pCasa, pEmpate, pFora) = SemMargem(j.Casa, j.Empate, j.Fora);
+            Mercado("dupla_chance", "Dupla chance",
+                ("1x", $"{j.Mandante} ou empate", Odd(pCasa + pEmpate, MargemDuasOpcoes)),
+                ("12", $"{j.Mandante} ou {j.Visitante}", Odd(pCasa + pFora, MargemDuasOpcoes)),
+                ("x2", $"Empate ou {j.Visitante}", Odd(pEmpate + pFora, MargemDuasOpcoes)));
+
             Mercado("ambas_marcam", "Ambas marcam",
                 ("sim", "Sim", j.Sim), ("nao", "Não", j.Nao));
-            Mercado("total_gols_2.5", "Total de gols 2.5",
-                ("mais", "Mais de 2.5", j.Mais), ("menos", "Menos de 2.5", j.Menos));
+
+            foreach (var linha in new[] { 1, 2, 3 }) // linhas 1.5, 2.5 e 3.5
+            {
+                var pMenos = PoissonAcumulada(j.GolsEsperados, linha); // ate `linha` gols
+                Mercado($"total_gols_{linha}.5", $"Total de gols {linha}.5",
+                    ("mais", $"Mais de {linha}.5", Odd(1 - pMenos, MargemDuasOpcoes)),
+                    ("menos", $"Menos de {linha}.5", Odd(pMenos, MargemDuasOpcoes)));
+            }
+
+            var ate1 = PoissonAcumulada(j.GolsEsperados, 1);
+            var ate3 = PoissonAcumulada(j.GolsEsperados, 3);
+            Mercado("faixa_gols", "Total de gols (faixa)",
+                ("0-1", "0 a 1 gol", Odd(ate1, MargemTresOpcoes)),
+                ("2-3", "2 a 3 gols", Odd(ate3 - ate1, MargemTresOpcoes)),
+                ("4+", "4 gols ou mais", Odd(1 - ate3, MargemTresOpcoes)));
         }
 
         return Task.FromResult(new LoteOdds(jogos, mercados, selecoes, precos));
+    }
+
+    /// <summary>Probabilidades implicitas do 1X2 normalizadas (sem a margem da casa).</summary>
+    private static (double Casa, double Empate, double Fora) SemMargem(decimal casa, decimal empate, decimal fora)
+    {
+        double c = 1 / (double)casa, e = 1 / (double)empate, f = 1 / (double)fora;
+        var soma = c + e + f;
+        return (c / soma, e / soma, f / soma);
+    }
+
+    /// <summary>Odd com margem: 1 / (p x (1 + margem)), duas casas, nunca abaixo de 1.01.</summary>
+    private static decimal Odd(double probabilidade, double margem)
+        => Math.Max(1.01m, Math.Round((decimal)(1 / (probabilidade * (1 + margem))), 2));
+
+    /// <summary>P(N &lt;= k) para N ~ Poisson(media).</summary>
+    private static double PoissonAcumulada(double media, int k)
+    {
+        double termo = Math.Exp(-media), soma = termo;
+        for (var i = 1; i <= k; i++)
+        {
+            termo *= media / i;
+            soma += termo;
+        }
+        return soma;
     }
 }

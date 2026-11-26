@@ -64,21 +64,22 @@ public sealed class IngestaoTests : IAsyncLifetime
     }
 
     [Fact]
-    public void Feed_simulado_semeia_tres_jogos_com_tres_mercados_e_todos_os_precos()
+    public void Feed_simulado_semeia_oito_jogos_com_sete_mercados_e_todos_os_precos()
     {
         var jogos = _book.Listar();
 
-        jogos.Should().HaveCount(3);
+        jogos.Should().HaveCount(8);
         jogos.Should().AllSatisfy(j =>
         {
-            j.Mercados.Should().HaveCount(3);
+            j.Mercados.Should().HaveCount(7);
             j.Mercados.Should().AllSatisfy(m =>
             {
                 m.Aberto.Should().BeTrue();
                 m.Selecoes.Should().AllSatisfy(s => s.Preco.Should().NotBeNull());
             });
         });
-        _book.Contagem().Should().Be((3, 9, 21)); // 3 jogos x (3 + 2 + 2) selecoes
+        // 8 jogos x 7 mercados; selecoes por jogo: 1X2 3 + dupla chance 3 + ambas 2 + 3 linhas x 2 + faixa 3 = 17
+        _book.Contagem().Should().Be((8, 56, 136));
     }
 
     [Fact]
@@ -88,9 +89,9 @@ public sealed class IngestaoTests : IAsyncLifetime
 
         var r = await _atualizador.AtualizarPrecosAsync();
 
-        r.PrecosAplicados.Should().Be(21);
+        r.PrecosAplicados.Should().Be(136);
         _porta.ObterPrecoAtual(new SelectionId("pal-sao:1x2:fora")).Should().Be(antes);
-        _book.Contagem().Should().Be((3, 9, 21));
+        _book.Contagem().Should().Be((8, 56, 136));
     }
 
     [Fact]
@@ -136,4 +137,47 @@ public sealed class IngestaoTests : IAsyncLifetime
 
     private int Lote(params Price[] precos)
         => _book.Atualizar(new LoteOdds(Array.Empty<Fixture>(), Array.Empty<Market>(), Array.Empty<Selection>(), precos), Agora);
+
+    // --- ordem de listagem: a do feed, nao a alfabetica ---
+
+    [Fact]
+    public void Listagem_segue_a_ordem_do_feed_nos_mercados_e_nas_selecoes()
+    {
+        var flaCor = _book.Listar().Single(j => j.Jogo.Id.Value == "fla-cor");
+
+        flaCor.Mercados.Select(m => m.Mercado.Tipo).Should().Equal(
+            "1x2", "dupla_chance", "ambas_marcam", "total_gols_1.5", "total_gols_2.5", "total_gols_3.5", "faixa_gols");
+        Rotulos(flaCor, "1x2").Should().Equal("Flamengo", "Empate", "Corinthians");
+        Rotulos(flaCor, "ambas_marcam").Should().Equal("Sim", "Não");
+        Rotulos(flaCor, "dupla_chance").Should().Equal("Flamengo ou empate", "Flamengo ou Corinthians", "Empate ou Corinthians");
+        Rotulos(flaCor, "total_gols_2.5").Should().Equal("Mais de 2.5", "Menos de 2.5");
+        Rotulos(flaCor, "faixa_gols").Should().Equal("0 a 1 gol", "2 a 3 gols", "4 gols ou mais");
+
+        static IEnumerable<string> Rotulos(JogoNoBook jogo, string tipo)
+            => jogo.Mercados.Single(m => m.Mercado.Tipo == tipo).Selecoes.Select(x => x.Selecao.Rotulo);
+    }
+
+    [Fact]
+    public void Lote_so_de_precos_nao_reordena_e_item_novo_entra_no_fim()
+    {
+        var book = new PriceBook();
+        var agora = DateTimeOffset.UtcNow;
+        var jogo = new Fixture(new FixtureId("j"), "c", "A", "B", agora.AddDays(1), FixtureStatus.Scheduled);
+        Market Mercado(string id) => new(new MarketId(id), jogo.Id, id, id, PriceState.Open);
+        Selection Selecao(string mercado, string id) => new(new SelectionId($"{mercado}:{id}"), new MarketId(mercado), id);
+        Price Preco(string mercado, string id, int versao) => new(new SelectionId($"{mercado}:{id}"), 2m, PriceState.Open, versao, agora);
+
+        // Ordem do feed fora da alfabetica: "z" antes de "a"; "sim" antes de "nao".
+        book.Atualizar(new LoteOdds(new[] { jogo }, new[] { Mercado("z"), Mercado("a") },
+            new[] { Selecao("z", "sim"), Selecao("z", "nao"), Selecao("a", "um") },
+            new[] { Preco("z", "sim", 1), Preco("z", "nao", 1), Preco("a", "um", 1) }), agora);
+        // Lote seguinte: o mercado "a" vem primeiro, mais um mercado novo "m".
+        book.Atualizar(new LoteOdds(new[] { jogo }, new[] { Mercado("a"), Mercado("z"), Mercado("m") },
+            new[] { Selecao("z", "nao"), Selecao("m", "x") },
+            new[] { Preco("z", "nao", 2), Preco("m", "x", 1) }), agora);
+
+        var mercados = book.Listar().Single().Mercados;
+        mercados.Select(m => m.Mercado.Id.Value).Should().Equal("z", "a", "m");
+        mercados[0].Selecoes.Select(x => x.Selecao.Rotulo).Should().Equal("sim", "nao");
+    }
 }

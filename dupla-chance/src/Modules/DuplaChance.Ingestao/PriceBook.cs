@@ -27,6 +27,12 @@ public sealed class PriceBook
     private readonly Dictionary<SelectionId, Selection> _selecoes = new();
     private readonly Dictionary<SelectionId, Price> _precos = new();
 
+    // Posicao em que cada mercado/selecao apareceu pela primeira vez num lote: a listagem segue a
+    // ordem do feed (Resultado final, Dupla chance...; Casa/Empate/Fora, Sim antes de Nao), nao a
+    // alfabetica dos ids. Lotes seguintes so de preco nao reordenam; itens novos entram no fim.
+    private readonly Dictionary<MarketId, int> _ordemMercados = new();
+    private readonly Dictionary<SelectionId, int> _ordemSelecoes = new();
+
     public DateTimeOffset? UltimaAtualizacao { get; private set; }
 
     /// <summary>Preco vigente da selecao, ou null se nao ha. Com o mercado fechado, sai Suspended.</summary>
@@ -71,8 +77,16 @@ public sealed class PriceBook
         lock (_trava)
         {
             foreach (var j in lote.Jogos) _jogos[j.Id] = j;
-            foreach (var m in lote.Mercados) _mercados[m.Id] = m;
-            foreach (var s in lote.Selecoes) _selecoes[s.Id] = s;
+            foreach (var m in lote.Mercados)
+            {
+                _mercados[m.Id] = m;
+                _ordemMercados.TryAdd(m.Id, _ordemMercados.Count);
+            }
+            foreach (var s in lote.Selecoes)
+            {
+                _selecoes[s.Id] = s;
+                _ordemSelecoes.TryAdd(s.Id, _ordemSelecoes.Count);
+            }
 
             var aplicados = 0;
             foreach (var p in lote.Precos)
@@ -88,7 +102,10 @@ public sealed class PriceBook
         }
     }
 
-    /// <summary>Copia do book inteiro, jogo -> mercado -> selecao, para listar.</summary>
+    /// <summary>
+    /// Copia do book inteiro, jogo -> mercado -> selecao, para listar. Jogos por data de inicio;
+    /// mercados e selecoes na ordem em que o feed os mandou.
+    /// </summary>
     public IReadOnlyList<JogoNoBook> Listar()
     {
         lock (_trava)
@@ -97,10 +114,10 @@ public sealed class PriceBook
                 .OrderBy(j => j.Inicio).ThenBy(j => j.Id.Value)
                 .Select(j => new JogoNoBook(j, _mercados.Values
                     .Where(m => m.FixtureId == j.Id)
-                    .OrderBy(m => m.Id.Value)
+                    .OrderBy(m => _ordemMercados[m.Id])
                     .Select(m => new MercadoNoBook(m, MercadoAbertoSemTrava(m.Id), _selecoes.Values
                         .Where(s => s.MarketId == m.Id)
-                        .OrderBy(s => s.Id.Value)
+                        .OrderBy(s => _ordemSelecoes[s.Id])
                         .Select(s => new SelecaoNoBook(s, _precos.GetValueOrDefault(s.Id)))
                         .ToList()))
                     .ToList()))

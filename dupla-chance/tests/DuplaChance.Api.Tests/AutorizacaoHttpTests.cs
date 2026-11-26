@@ -245,4 +245,25 @@ public sealed class AutorizacaoHttpTests
         (await ApiFixture.LerAsync(r)).GetProperty("motivo").GetString().Should().Be("conta bloqueada");
         (await _api.SaldoAsync(cliente.ClienteId)).Should().Be(100m);
     }
+
+    [Fact]
+    public async Task Precos_vem_na_ordem_do_feed_e_nao_na_alfabetica()
+    {
+        var r = await _api.Http(_api.TokenGerente).GetAsync("/api/ingestao/precos");
+
+        r.StatusCode.Should().Be(HttpStatusCode.OK);
+        var flaCor = (await ApiFixture.LerAsync(r)).EnumerateArray().Single(j => j.GetProperty("jogo").GetString() == "fla-cor");
+        var mercados = flaCor.GetProperty("mercados").EnumerateArray().ToList();
+        mercados.Select(m => m.GetProperty("mercado").GetString()).Should().Equal(
+            "fla-cor:1x2", "fla-cor:dupla_chance", "fla-cor:ambas_marcam",
+            "fla-cor:total_gols_1.5", "fla-cor:total_gols_2.5", "fla-cor:total_gols_3.5", "fla-cor:faixa_gols");
+
+        IEnumerable<string?> Selecoes(string mercado) => mercados
+            .Single(m => m.GetProperty("mercado").GetString() == mercado)
+            .GetProperty("selecoes").EnumerateArray().Select(s => s.GetProperty("selecao").GetString());
+
+        Selecoes("fla-cor:1x2").Should().Equal("fla-cor:1x2:casa", "fla-cor:1x2:empate", "fla-cor:1x2:fora");
+        Selecoes("fla-cor:ambas_marcam").Should().Equal("fla-cor:ambas_marcam:sim", "fla-cor:ambas_marcam:nao");
+        Selecoes("fla-cor:dupla_chance").Should().Equal("fla-cor:dupla_chance:1x", "fla-cor:dupla_chance:12", "fla-cor:dupla_chance:x2");
+    }
 }
