@@ -28,6 +28,24 @@ public sealed class OpcoesJwt
 
 public sealed record TokenEmitido(string Token, DateTimeOffset ExpiraEm, Guid UsuarioId, Perfil Perfil, Guid? ClientId);
 
+public enum FalhaLogin
+{
+    /// <summary>E-mail ou senha errados (resposta generica: nao revela qual, nem se ha 2FA).</summary>
+    CredenciaisInvalidas,
+    /// <summary>Senha certa, mas o usuario tem 2FA e o codigo TOTP faltou.</summary>
+    CodigoObrigatorio,
+    /// <summary>Senha certa, 2FA ativo e o codigo veio invalido, expirado ou ja usado.</summary>
+    CodigoInvalido,
+}
+
+/// <summary>Resultado do login: o token, ou por que nao.</summary>
+public sealed record ResultadoLogin(TokenEmitido? Token, FalhaLogin? Falha)
+{
+    public bool Sucesso => Token is not null;
+    internal static ResultadoLogin Ok(TokenEmitido t) => new(t, null);
+    internal static ResultadoLogin Falhou(FalhaLogin f) => new(null, f);
+}
+
 public sealed class AutenticacaoService
 {
     private readonly IdentidadeDbContext _db;
@@ -49,34 +67,47 @@ public sealed class AutenticacaoService
         _hasher = hasher ?? new PasswordHasher<Usuario>();
     }
 
-    /// <summary>Confere login e senha. Valido: devolve o token. Invalido (qualquer motivo): null.</summary>
-    public TokenEmitido? Autenticar(string login, string senha)
+    /// <summary>
+    /// Confere login e senha e, se o usuario tem 2FA ativo, o codigo TOTP. A senha e conferida
+    /// PRIMEIRO: com e-mail ou senha errados a falha e sempre a generica (CredenciaisInvalidas),
+    /// mesmo que o codigo tambem falte; so quem acertou a senha fica sabendo que precisa do 2FA.
+    /// </summary>
+    public ResultadoLogin Autenticar(string login, string senha, string? codigo = null)
     {
         if (string.IsNullOrWhiteSpace(login) || string.IsNullOrEmpty(senha))
-            return null;
+            return ResultadoLogin.Falhou(FalhaLogin.CredenciaisInvalidas);
 
         var normalizado = Usuario.NormalizarLogin(login);
         var usuario = _db.Usuarios.SingleOrDefault(x => x.Login == normalizado);
         if (usuario is null)
         {
             _hasher.VerifyHashedPassword(null!, HashFantasma, senha);
-            return null;
+            return ResultadoLogin.Falhou(FalhaLogin.CredenciaisInvalidas);
         }
 
         var verificacao = _hasher.VerifyHashedPassword(usuario, usuario.SenhaHash, senha);
         if (verificacao == PasswordVerificationResult.Failed)
-            return null;
+            return ResultadoLogin.Falhou(FalhaLogin.CredenciaisInvalidas);
         if (verificacao == PasswordVerificationResult.SuccessRehashNeeded)
         {
             usuario.TrocarHash(_hasher.HashPassword(usuario, senha));
             _db.SaveChanges();
         }
 
+        if (usuario.TotpAtivo)
+        {
+            if (string.IsNullOrWhiteSpace(codigo))
+                return ResultadoLogin.Falhou(FalhaLogin.CodigoObrigatorio);
+            if (!usuario.UsarCodigoTotp(codigo, _relogio.GetUtcNow()))
+                return ResultadoLogin.Falhou(FalhaLogin.CodigoInvalido);
+            _db.SaveChanges(); // grava o passo usado: o mesmo codigo nao entra de novo
+        }
+
         Guid? clientId = usuario.Perfil == Perfil.Cliente
             ? _db.PerfisCliente.Where(x => x.UsuarioId == usuario.Id).Select(x => (Guid?)x.ClientId).SingleOrDefault()
             : null;
 
-        return Emitir(usuario, clientId);
+        return ResultadoLogin.Ok(Emitir(usuario, clientId));
     }
 
     private TokenEmitido Emitir(Usuario usuario, Guid? clientId)

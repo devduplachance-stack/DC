@@ -185,7 +185,7 @@ public sealed class IdentidadeTests : IDisposable
     {
         var cadastro = _cadastro.CadastrarCliente(Dados(), Agora).Usuario!;
 
-        var t = Autenticacao().Autenticar("Maria@Exemplo.com", "senha-forte-123");
+        var t = Autenticacao().Autenticar("Maria@Exemplo.com", "senha-forte-123").Token;
 
         t.Should().NotBeNull();
         t!.UsuarioId.Should().Be(cadastro.UsuarioId);
@@ -213,7 +213,7 @@ public sealed class IdentidadeTests : IDisposable
             db.SaveChanges();
         }
 
-        var t = Autenticacao().Autenticar("gerente@exemplo.com", "Gerente@dev123");
+        var t = Autenticacao().Autenticar("gerente@exemplo.com", "Gerente@dev123").Token;
 
         t.Should().NotBeNull();
         t!.ClientId.Should().BeNull();
@@ -227,12 +227,12 @@ public sealed class IdentidadeTests : IDisposable
     {
         _cadastro.CadastrarCliente(Dados(), Agora).Sucesso.Should().BeTrue();
 
-        Autenticacao().Autenticar("maria@exemplo.com", "senha-errada").Should().BeNull();
+        Autenticacao().Autenticar("maria@exemplo.com", "senha-errada").Token.Should().BeNull();
     }
 
     [Fact]
     public void Login_inexistente_e_recusado()
     {
-        Autenticacao().Autenticar("ninguem@exemplo.com", "qualquer-coisa").Should().BeNull();
+        Autenticacao().Autenticar("ninguem@exemplo.com", "qualquer-coisa").Token.Should().BeNull();
     }
 }

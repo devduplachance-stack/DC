@@ -17,6 +17,8 @@ public sealed class SementesDev
         public string Login { get; set; } = "";
         public string Senha { get; set; } = "";
         public Perfil Perfil { get; set; }
+        /// <summary>Segredo TOTP fixo de dev (base32). Preenchido: o usuario ja nasce com 2FA ativo.</summary>
+        public string? TotpSegredo { get; set; }
     }
 }
 
@@ -57,8 +59,15 @@ internal sealed class SemeadorDev : IHostedService
                 var login = Usuario.NormalizarLogin(s.Login);
                 if (db.Usuarios.Any(x => x.Login == login))
                     continue;
-                db.Usuarios.Add(cadastro.CriarUsuario(login, s.Senha, s.Perfil, _relogio.GetUtcNow()));
-                _log.LogInformation("Identidade (dev): usuario {Login} ({Perfil}) semeado", login, s.Perfil);
+                var usuario = cadastro.CriarUsuario(login, s.Senha, s.Perfil, _relogio.GetUtcNow());
+                if (!string.IsNullOrWhiteSpace(s.TotpSegredo))
+                {
+                    usuario.IniciarTotp(s.TotpSegredo.Trim());
+                    usuario.AtivarTotp();
+                }
+                db.Usuarios.Add(usuario);
+                _log.LogInformation("Identidade (dev): usuario {Login} ({Perfil}) semeado{DoisFatores}",
+                    login, s.Perfil, usuario.TotpAtivo ? " com 2FA" : "");
             }
             db.SaveChanges();
         }

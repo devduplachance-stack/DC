@@ -29,6 +29,43 @@ public sealed class Usuario
     /// <summary>Usado quando o PasswordHasher pede rehash (algoritmo/iteracoes mais novos).</summary>
     internal void TrocarHash(string novoHash) => SenhaHash = novoHash;
 
+    // ---- 2FA (TOTP) ----
+
+    /// <summary>Segredo TOTP em base32. Preenchido no "iniciar"; so vale no login depois de confirmado.</summary>
+    public string? TotpSegredo { get; private set; }
+
+    /// <summary>2FA ativo: o login exige o codigo TOTP depois da senha.</summary>
+    public bool TotpAtivo { get; private set; }
+
+    /// <summary>Ultimo passo de 30s ja usado: o mesmo codigo (ou um anterior) nao vale de novo.</summary>
+    public long? TotpUltimoPasso { get; private set; }
+
+    /// <summary>Guarda um segredo novo, pendente ate confirmar. Com 2FA ja ativo: erro (nao troca o segredo em uso).</summary>
+    internal void IniciarTotp(string segredo)
+    {
+        if (TotpAtivo)
+            throw new InvalidOperationException("O 2FA ja esta ativo.");
+        TotpSegredo = segredo;
+        TotpUltimoPasso = null;
+    }
+
+    /// <summary>Ativa o 2FA (o codigo do segredo pendente foi conferido).</summary>
+    internal void AtivarTotp() => TotpAtivo = true;
+
+    /// <summary>
+    /// Confere o codigo contra o segredo e impede reuso: so aceita um passo posterior ao ultimo
+    /// usado. Valido: registra o passo. Sem segredo, codigo invalido ou ja usado: false.
+    /// </summary>
+    internal bool UsarCodigoTotp(string? codigo, DateTimeOffset agora)
+    {
+        if (TotpSegredo is null || CodigoTotp.Verificar(TotpSegredo, codigo, agora) is not { } passo)
+            return false;
+        if (TotpUltimoPasso is { } ultimo && passo <= ultimo)
+            return false;
+        TotpUltimoPasso = passo;
+        return true;
+    }
+
     public static string NormalizarLogin(string login) => login.Trim().ToLowerInvariant();
 }
 

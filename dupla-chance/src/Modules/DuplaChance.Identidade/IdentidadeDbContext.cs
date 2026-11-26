@@ -18,6 +18,7 @@ public sealed class IdentidadeDbContext : DbContext
         u.Property(x => x.Login).HasMaxLength(254).IsRequired();
         u.Property(x => x.SenhaHash).IsRequired();
         u.HasIndex(x => x.Login).IsUnique();
+        u.Property(x => x.TotpSegredo).HasMaxLength(64);
 
         var c = b.Entity<PerfilCliente>();
         c.ToTable("perfil_cliente");

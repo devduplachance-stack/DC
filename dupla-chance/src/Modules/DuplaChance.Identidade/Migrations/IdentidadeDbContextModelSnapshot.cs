@@ -83,6 +83,16 @@ namespace DuplaChance.Identidade.Migrations
                         .IsRequired()
                         .HasColumnType("text");
 
+                    b.Property<bool>("TotpAtivo")
+                        .HasColumnType("boolean");
+
+                    b.Property<string>("TotpSegredo")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<long?>("TotpUltimoPasso")
+                        .HasColumnType("bigint");
+
                     b.HasKey("Id");
 
                     b.HasIndex("Login")

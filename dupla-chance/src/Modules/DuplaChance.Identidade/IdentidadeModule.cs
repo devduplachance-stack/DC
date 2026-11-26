@@ -12,6 +12,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Options;
 
 namespace DuplaChance.Identidade;
@@ -24,6 +25,9 @@ namespace DuplaChance.Identidade;
 public sealed class IdentidadeModule : IModule
 {
     public string Nome => "Identidade";
+
+    /// <summary>Codigo do corpo do 401 quando a senha esta certa mas falta (ou falhou) o 2FA: o front pede o codigo.</summary>
+    public const string CodigoDoisFatoresObrigatorio = "DoisFatoresObrigatorio";
 
     public void RegistrarServicos(IServiceCollection services, IConfiguration config)
     {
@@ -39,6 +43,7 @@ public sealed class IdentidadeModule : IModule
         services.TryAddSingleton<IPasswordHasher<Usuario>, PasswordHasher<Usuario>>();
         services.AddScoped<CadastroService>();
         services.AddScoped<AutenticacaoService>();
+        services.AddScoped<DoisFatoresService>();
         services.AddScoped<ClientesConsulta>();
 
         // Sem Jwt:Chave (ou curta demais) a API nao sobe: em producao ela vem de secret.
@@ -85,14 +90,72 @@ public sealed class IdentidadeModule : IModule
         }).AllowAnonymous();
 
         grupo.MapPost("/login",
-            Results<Ok<TokenResposta>, UnauthorizedHttpResult> (LoginRequest req, AutenticacaoService autenticacao) =>
+            Results<Ok<TokenResposta>, UnauthorizedHttpResult, JsonHttpResult<ErroIdentidade>>
+            (LoginRequest req, AutenticacaoService autenticacao) =>
         {
-            // Mesma resposta para login inexistente e senha errada: nao revela quais e-mails existem.
-            var t = autenticacao.Autenticar(req.Login, req.Senha);
-            return t is null
-                ? TypedResults.Unauthorized()
-                : TypedResults.Ok(new TokenResposta(t.Token, "Bearer", t.ExpiraEm, t.UsuarioId, t.Perfil.ToString(), t.ClientId));
-        }).AllowAnonymous();
+            var r = autenticacao.Autenticar(req.Login, req.Senha, req.Codigo);
+            if (r.Token is { } t)
+                return TypedResults.Ok(new TokenResposta(t.Token, "Bearer", t.ExpiraEm, t.UsuarioId, t.Perfil.ToString(), t.ClientId));
+
+            // E-mail ou senha errados: 401 sem corpo, igual para os dois (nao revela quais e-mails
+            // existem nem quem tem 2FA). So quem acertou a senha recebe o 401 do 2FA, com corpo.
+            return r.Falha switch
+            {
+                FalhaLogin.CodigoObrigatorio => TypedResults.Json(
+                    new ErroIdentidade(CodigoDoisFatoresObrigatorio, "2FA obrigatório: informe o código do app autenticador"),
+                    statusCode: StatusCodes.Status401Unauthorized),
+                FalhaLogin.CodigoInvalido => TypedResults.Json(
+                    new ErroIdentidade(CodigoDoisFatoresObrigatorio, "2FA obrigatório: código inválido, expirado ou já usado"),
+                    statusCode: StatusCodes.Status401Unauthorized),
+                _ => TypedResults.Unauthorized(),
+            };
+        })
+            .AllowAnonymous()
+            .Produces<ErroIdentidade>(StatusCodes.Status401Unauthorized);
+
+        // 2FA do proprio usuario (qualquer perfil logado). Iniciar gera um segredo pendente;
+        // confirmar com um codigo dele ativa. Ate confirmar, o login segue sem codigo.
+        grupo.MapPost("/2fa/iniciar",
+            Results<Ok<DoisFatoresIniciadoResposta>, Conflict<ErroIdentidade>, ForbidHttpResult>
+            (ClaimsPrincipal usuario, DoisFatoresService doisFatores) =>
+        {
+            if (usuario.UsuarioIdDoToken() is not { } id)
+                return TypedResults.Forbid();
+            var r = doisFatores.Iniciar(id);
+            return r.Iniciado is { } i
+                ? TypedResults.Ok(new DoisFatoresIniciadoResposta(i.Segredo, i.UriOtpAuth))
+                : TypedResults.Conflict(new ErroIdentidade(r.Falha!.Value.ToString(), r.Mensagem!));
+        })
+            .RequireAuthorization()
+            .Produces(StatusCodes.Status401Unauthorized);
+
+        grupo.MapPost("/2fa/confirmar",
+            Results<Ok<DoisFatoresResposta>, BadRequest<ErroIdentidade>, Conflict<ErroIdentidade>, ForbidHttpResult>
+            (ConfirmarDoisFatoresRequest req, ClaimsPrincipal usuario, DoisFatoresService doisFatores) =>
+        {
+            if (usuario.UsuarioIdDoToken() is not { } id)
+                return TypedResults.Forbid();
+            var r = doisFatores.Confirmar(id, req.Codigo);
+            if (r.Sucesso)
+                return TypedResults.Ok(new DoisFatoresResposta(true));
+            var erro = new ErroIdentidade(r.Falha!.Value.ToString(), r.Mensagem!);
+            return r.Falha == FalhaDoisFatores.CodigoInvalido ? TypedResults.BadRequest(erro) : TypedResults.Conflict(erro);
+        })
+            .RequireAuthorization()
+            .Produces(StatusCodes.Status401Unauthorized);
+
+        // SO DEV, sem autenticacao: o codigo TOTP atual de um usuario, para testar o login sem app.
+        // Fora de Development a rota nem existe.
+        if (endpoints.ServiceProvider.GetRequiredService<IHostEnvironment>().IsDevelopment())
+        {
+            grupo.MapGet("/2fa/codigo-dev",
+                Results<Ok<CodigoDevResposta>, NotFound<ErroIdentidade>> (string login, DoisFatoresService doisFatores) =>
+                    doisFatores.CodigoAtualDev(login) is { } c
+                        ? TypedResults.Ok(new CodigoDevResposta(Usuario.NormalizarLogin(login), c.Codigo, c.ValidoAte))
+                        : TypedResults.NotFound(new ErroIdentidade("SemSegredo", "usuário inexistente ou sem 2FA iniciado")))
+                .AllowAnonymous()
+                .WithTags("Identidade (dev)");
+        }
 
         // Primeiro endpoint protegido: so Gerente e Admin (claim "perfil", o RoleClaimType do token).
         // Sem token: 401. Token de Cliente: 403.

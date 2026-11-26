@@ -10,9 +10,15 @@
     <PackageReference Include="Microsoft.EntityFrameworkCore.InMemory" />
     <!-- Validacao do token (JwtBearer) e emissao (JsonWebTokenHandler, dependencia dele). -->
     <PackageReference Include="Microsoft.AspNetCore.Authentication.JwtBearer" />
+    <!-- 2FA por TOTP (codigo de 6 digitos do app autenticador). -->
+    <PackageReference Include="Otp.NET" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\..\DuplaChance.Shared\DuplaChance.Shared.csproj" />
     <ProjectReference Include="..\..\DuplaChance.Seguranca\DuplaChance.Seguranca.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <!-- Os testes montam usuarios com 2FA ativo direto (IniciarTotp/AtivarTotp sao internal). -->
+    <InternalsVisibleTo Include="DuplaChance.Tests" />
   </ItemGroup>
 </Project>
