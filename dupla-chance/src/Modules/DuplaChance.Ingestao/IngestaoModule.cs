@@ -47,7 +47,8 @@ public sealed class IngestaoModule : IModule
             });
         }).WithTags("Ingestao");
 
-        // Qualquer perfil logado: o cliente precisa ver as odds para apostar.
+        // Publico (vitrine do site): visitante ve jogos e odds sem login. So leitura do book; apostar,
+        // saldo e conta continuam exigindo token.
         endpoints.MapGet("/api/ingestao/precos", Ok<List<PrecosJogoResposta>> (PriceBook book) =>
             TypedResults.Ok(book.Listar().Select(j => new PrecosJogoResposta(
                 j.Jogo.Id.Value,
@@ -65,7 +66,7 @@ public sealed class IngestaoModule : IModule
                         s.Preco?.Odd,
                         s.Preco?.Estado.ToString(),
                         s.Preco?.Version)).ToList())).ToList())).ToList()))
-            .RequireAuthorization()
+            .AllowAnonymous()
             .WithTags("Ingestao");
 
         // So em Development (gestao): refazer a carga de precos a mao. Em producao a atualizacao vira um

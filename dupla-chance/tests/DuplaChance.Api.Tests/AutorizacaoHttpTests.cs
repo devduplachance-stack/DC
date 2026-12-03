@@ -22,7 +22,6 @@ public sealed class AutorizacaoHttpTests
 
     public static TheoryData<string, string> Protegidos => new()
     {
-        { "GET", "/api/ingestao/precos" },
         { "POST", "/api/ingestao/atualizar" },
         { "GET", "/api/risco/parametros" },
         { "POST", "/api/apostas" },
@@ -60,7 +59,7 @@ public sealed class AutorizacaoHttpTests
     [Fact]
     public async Task Token_invalido_da_401()
     {
-        var r = await _api.Http("nao.e.um.jwt").GetAsync("/api/ingestao/precos");
+        var r = await _api.Http("nao.e.um.jwt").GetAsync("/api/bilhetes");
 
         r.StatusCode.Should().Be(HttpStatusCode.Unauthorized);
     }
@@ -84,6 +83,16 @@ public sealed class AutorizacaoHttpTests
             dataNascimento = "1990-01-01", chavePix = "x", aceiteRegulamento = true,
         });
         cadastro.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+    }
+
+    [Fact]
+    public async Task Precos_sao_publicos_sem_token()
+    {
+        // Vitrine publica: o visitante ve jogos e odds; apostar continua exigindo token (Protegidos).
+        var r = await _api.Http().GetAsync("/api/ingestao/precos");
+
+        r.StatusCode.Should().Be(HttpStatusCode.OK);
+        (await ApiFixture.LerAsync(r)).GetArrayLength().Should().BeGreaterThan(0);
     }
 
     // --- cliente nas rotas de gestao ---
