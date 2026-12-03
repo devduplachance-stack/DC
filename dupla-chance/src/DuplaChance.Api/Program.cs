@@ -81,6 +81,9 @@ if (!string.IsNullOrWhiteSpace(redis)) health.AddRedis(redis, name: "redis");
 
 var app = builder.Build();
 
+// Dev + Postgres: aplica as migracoes dos 4 contextos antes de qualquer IHostedService subir.
+DuplaChance.Api.MigracoesDev.Aplicar(app);
+
 app.UseSerilogRequestLogging();
 
 // Correlation: um BetId/RequestId por requisicao no log.

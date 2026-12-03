@@ -62,6 +62,7 @@ Postgres. Consequência: uma transação nunca atravessa módulos.
 | Ambiente | Banco |
 |---|---|
 | Development | **EF InMemory** (`Banco:EmMemoria = true`): sobe sem nada instalado; os dados somem ao reiniciar |
+| Development + Postgres | `Banco:EmMemoria = false` (perfil `postgres`): Postgres do `docker-compose.yml`; a API aplica as migrações no startup |
 | Produção | **Postgres** (`ConnectionStrings:Postgres`), com as migrações aplicadas |
 | Testes de serviço | **SQLite em memória**, um banco novo por teste |
 | Testes de integração | a API inteira em Development (InMemory) |

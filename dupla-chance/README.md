@@ -27,8 +27,15 @@ dotnet run --project src/DuplaChance.Api
 
 - API em `http://localhost:5080`, Swagger em `http://localhost:5080/swagger`.
 - Ambiente `Development` (perfil `http` do `launchSettings.json`).
-- **Banco em memória** (EF InMemory): os dados somem a cada reinício. Para usar o Postgres, suba o
-  `docker compose up -d`, aplique as migrações e ponha `Banco:EmMemoria` = `false`.
+- **Banco em memória** (EF InMemory) por padrão: os dados somem a cada reinício.
+- **Postgres em dev** (dados persistem no volume `dc-pgdata`):
+  ```bash
+  docker compose up -d --wait postgres
+  dotnet run --project src/DuplaChance.Api --launch-profile postgres   # = Banco__EmMemoria=false
+  ```
+  Em Development com `Banco:EmMemoria = false`, a API aplica no startup as migrações pendentes dos
+  4 contextos (Identidade, Auditoria, Carteira, Orquestrador); não precisa do `dotnet-ef`. Fora de
+  Development ela não migra nada.
 - Health check em `/health`. Sem Redis rodando, ele responde 503 (a checagem do Redis falha);
   isso não impede o resto da API.
 

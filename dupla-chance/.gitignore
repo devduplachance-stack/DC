@@ -12,3 +12,4 @@ appsettings.*.Local.json
 .DS_Store
 ## Node (futuro front)
 node_modules/
+*.log
