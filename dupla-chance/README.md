@@ -69,7 +69,7 @@ Fora de Development estas rotas nem são mapeadas (respondem 404):
 | `POST /api/fechamento/vencer-pendencias` | vencer pendências, com `agora` simulado (Gerente/Admin): em produção vira **job agendado** |
 | `POST /api/ingestao/atualizar` | refazer a carga de preços (Gerente/Admin): em produção vira **job** de polling da fonte |
 
-Além disso, só em Development: Swagger, CORS para o front, a semente de usuários e dois campos de
+Além disso, só em Development: Swagger, a semente de usuários e dois campos de
 "tempo simulado": `agora` em `POST /api/carteira/{id}/quitar-pendencia` e `liquidadoEm` em
 `POST /api/bilhetes/{id}/liquidar` (fora de dev, mandar esses campos dá 400).
 
@@ -80,17 +80,52 @@ Saldo, conta, crédito, bilhetes e liquidação existem em **todos os ambientes*
 
 | Chave | Onde | O que é |
 |---|---|---|
-| `Banco:EmMemoria` | `appsettings.Development.json` (`true`) | `true` = EF InMemory; `false` = Postgres de `ConnectionStrings:Postgres` |
-| `ConnectionStrings:Postgres` / `:Redis` | `appsettings.json` | bancos do `docker-compose.yml`; Redis hoje só entra no health check |
+| `Banco:EmMemoria` | `appsettings.Development.json` (`true`); ausente em produção (= `false`) | `true` = EF InMemory; `false` = Postgres de `ConnectionStrings:Postgres` |
+| `ConnectionStrings:Postgres` / `:Redis` | dev: `appsettings.Development.json` (`docker-compose.yml`); produção: env | sem Redis configurado, o `/health` não o checa |
+| `APLICAR_MIGRACOES` | env, só fora de Development | `true` = aplica as migrações dos 4 contextos no startup (instância única); em dev elas sempre rodam |
 | `Jwt:Emissor`, `Jwt:Audiencia`, `Jwt:ValidadeMinutos` | `appsettings.json` | parâmetros do token (60 min) |
 | `Jwt:Chave` | `appsettings.Development.json` | chave simétrica (≥ 32 bytes). **Em produção vem de secret** (`Jwt__Chave`), nunca de arquivo; sem ela a API não sobe |
 | `LimiteLogin:Requisicoes`, `:JanelaSegundos` | `appsettings.json` (10 / 60 s) | rate limit do login por IP (429 ao exceder) |
-| `Frontend:Origens` | opcional (padrão `http://localhost:3000`) | origens liberadas no CORS (só em Development) |
+| `Frontend:Origens` | dev: opcional (padrão `http://localhost:3000`); produção: env | origens liberadas no CORS, em todos os ambientes. Array ou lista por vírgula (`Frontend__Origens=https://a,https://b`); `*` é ignorado; sem nada fora de dev, nenhuma origem é liberada |
+| `ProxyReverso:Habilitado` | env (opcional) | confia no `X-Forwarded-For`/`X-Forwarded-Proto` do proxy (só o último salto). Padrão: ligado fora de Development, desligado em dev. Ligue só se o **único** ingresso for o proxy |
 | `Identidade:SementesDev` | `appsettings.Development.json` | usuários semeados |
 | `Risco:*` | `appsettings.json` | limites de risco (odd máxima, valor máximo por aposta, prêmio máximo...) |
 
 Variáveis de ambiente sobrescrevem a configuração com `__` no lugar de `:` (ex.: `Jwt__Chave`).
 `.env.example` lista as chaves dos provedores de odds de teste.
+
+## Deploy (Railway)
+
+Imagem pelo `Dockerfile` desta pasta (multi-stage: SDK .NET 8 → `aspnet:8.0`, usuário sem
+privilégio, sem o `appsettings.Development.json`). A API escuta em `0.0.0.0:$PORT` (o Railway injeta
+`PORT`; fora dele, 8080).
+
+```bash
+docker build -t dupla-chance-api .
+docker run -p 8080:8080 --env-file .env.producao dupla-chance-api   # teste local da imagem
+```
+
+Variáveis do serviço (nada sensível fica versionado):
+
+| Variável | Valor |
+|---|---|
+| `ASPNETCORE_ENVIRONMENT` | `Production` (já é o padrão da imagem) |
+| `ConnectionStrings__Postgres` | formato Npgsql (não URL), ex. com as referências do plugin Postgres: `Host=${{Postgres.PGHOST}};Port=${{Postgres.PGPORT}};Database=${{Postgres.PGDATABASE}};Username=${{Postgres.PGUSER}};Password=${{Postgres.PGPASSWORD}}` |
+| `Jwt__Chave` | segredo aleatório ≥ 32 bytes (ex.: `openssl rand -base64 48`) |
+| `Frontend__Origens` | URL do front, sem barra final (ex.: `https://dupla-chance-web.up.railway.app`) |
+| `APLICAR_MIGRACOES` | `true` no deploy de teste (instância única) |
+| `Banco__EmMemoria` | não definir (ausente = `false`) |
+| `ProxyReverso__Habilitado` | não definir (fora de dev já é `true`; o proxy do Railway é o único ingresso) |
+
+- Health check do Railway: `GET /health` (checa só o Postgres; o Redis não está ligado).
+- Migrações no startup servem para **uma instância**. Com várias instâncias, desligue
+  `APLICAR_MIGRACOES` e rode as migrações num job antes do deploy (ex.: `dotnet ef migrations bundle`).
+- Chaves do Data Protection (cifram os segredos do 2FA) ficam na tabela `data_protection_keys` do
+  Postgres, criada pelas migrações: sobrevivem a redeploys e reinícios. Com `Banco:EmMemoria = true`
+  continuam no local padrão do ambiente.
+- Rate limit do login por IP real do cliente: a API lê o `X-Forwarded-For` do proxy da plataforma.
+- `dotnet ef database update` fora de dev precisa de `ConnectionStrings__Postgres` no ambiente (o
+  `appsettings.json` não tem connection string).
 
 ## Testes
 

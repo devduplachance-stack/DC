@@ -31,9 +31,9 @@ public static class LimiteLogin
     /// Registra a politica (rate limiter nativo do ASP.NET Core). Os limites sao lidos da configuracao
     /// na primeira requisicao de cada IP, entao os testes podem afrouxar ou apertar via config.
     ///
-    /// Atras de proxy/balanceador, RemoteIpAddress e o IP do proxy: em producao, configure o
-    /// ForwardedHeaders (X-Forwarded-For, com os proxies conhecidos) antes do rate limiter, senao todos
-    /// os clientes caem na mesma particao.
+    /// Atras de proxy/balanceador, RemoteIpAddress so e o IP do cliente porque a API aplica o
+    /// ForwardedHeaders (X-Forwarded-For) antes do rate limiter (Program.cs, ProxyReverso:Habilitado);
+    /// sem ele, todos os clientes cairiam na mesma particao.
     /// </summary>
     public static IServiceCollection AddLimiteLogin(this IServiceCollection services)
     {

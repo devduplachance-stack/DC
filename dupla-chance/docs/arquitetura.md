@@ -109,10 +109,10 @@ ator (id, perfil, e-mail), alvo (cliente/bilhete), detalhes e quando.
 
 **Persistência e infraestrutura**
 - Aplicar as migrações num Postgres e rodar com `Banco:EmMemoria = false`.
-- **Chaves do Data Protection** num local persistente e compartilhado (volume, banco ou cofre). Sem
-  isso, um reinício pode deixar os segredos do 2FA sem decifrar.
-- `Jwt:Chave` vinda de secret (a API não sobe sem ela) e, atrás de proxy, `ForwardedHeaders`
-  configurado antes do rate limiter.
+- ~~Chaves do Data Protection persistentes~~: feito, tabela `data_protection_keys` da Identidade
+  (com Postgres). Falta, se necessário, cifrar o key ring em repouso (`ProtectKeysWith...`).
+- `Jwt:Chave` vinda de secret (a API não sobe sem ela). ~~`ForwardedHeaders` antes do rate
+  limiter~~: feito (`ProxyReverso:Habilitado`, padrão fora de dev).
 - Deploy (container, ambiente, observabilidade). O Redis hoje só aparece no health check.
 
 **Jobs agendados (hoje são endpoints só de Development)**

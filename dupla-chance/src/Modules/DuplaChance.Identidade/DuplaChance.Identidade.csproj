@@ -10,6 +10,8 @@
     <PackageReference Include="Microsoft.EntityFrameworkCore.InMemory" />
     <!-- Validacao do token (JwtBearer) e emissao (JsonWebTokenHandler, dependencia dele). -->
     <PackageReference Include="Microsoft.AspNetCore.Authentication.JwtBearer" />
+    <!-- Chaves do Data Protection no proprio banco da Identidade (tabela data_protection_keys). -->
+    <PackageReference Include="Microsoft.AspNetCore.DataProtection.EntityFrameworkCore" />
     <!-- 2FA por TOTP (codigo de 6 digitos do app autenticador). -->
     <PackageReference Include="Otp.NET" />
   </ItemGroup>

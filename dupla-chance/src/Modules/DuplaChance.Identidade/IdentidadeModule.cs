@@ -49,6 +49,9 @@ public sealed class IdentidadeModule : IModule
         return TypedResults.Json(new ErroIdentidade(r.Falha!.Value.ToString(), r.Mensagem!), statusCode: status);
     }
 
+    /// <summary>Nome fixo do Data Protection com Postgres. Nunca mudar: os segredos TOTP gravados deixariam de decifrar.</summary>
+    public const string NomeAplicacaoDataProtection = "DuplaChance";
+
     public void RegistrarServicos(IServiceCollection services, IConfiguration config)
     {
         services.AddDbContext<IdentidadeDbContext>(o =>
@@ -65,9 +68,14 @@ public sealed class IdentidadeModule : IModule
         services.AddScoped<AutenticacaoService>();
         services.AddScoped<DoisFatoresService>();
 
-        // Segredo TOTP cifrado no banco. Chaves do Data Protection: em producao, configurar um store
-        // persistente e compartilhado (ver ProtecaoSegredoTotp); aqui ficam no local padrao do ambiente.
-        services.AddDataProtection();
+        // Segredo TOTP cifrado no banco pelo Data Protection. Com Postgres, as chaves ficam no proprio
+        // banco da Identidade (tabela data_protection_keys, criada pela migracao da Identidade): sobrevivem
+        // a redeploy/restart e valem para todas as instancias. O nome da aplicacao fixa o isolamento das
+        // chaves, que por padrao dependeria do caminho da aplicacao no disco.
+        // Dev InMemory: comportamento de antes (local padrao do ambiente); o banco some a cada reinicio.
+        var dataProtection = services.AddDataProtection();
+        if (!config.GetValue<bool>("Banco:EmMemoria"))
+            dataProtection.SetApplicationName(NomeAplicacaoDataProtection).PersistKeysToDbContext<IdentidadeDbContext>();
         services.AddSingleton<ProtecaoSegredoTotp>();
 
         // Rate limit por IP no login (limites na secao LimiteLogin).

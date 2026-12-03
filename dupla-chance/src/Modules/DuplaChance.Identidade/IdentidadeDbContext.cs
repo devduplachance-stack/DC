@@ -1,8 +1,14 @@
+using Microsoft.AspNetCore.DataProtection.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore;
 
 namespace DuplaChance.Identidade;
 
-public sealed class IdentidadeDbContext : DbContext
+/// <summary>
+/// Banco da Identidade. Tambem guarda as chaves do Data Protection (IDataProtectionKeyContext): sao
+/// elas que cifram o segredo TOTP desta mesma tabela de usuarios, e com Postgres precisam sobreviver a
+/// redeploys (ver IdentidadeModule).
+/// </summary>
+public sealed class IdentidadeDbContext : DbContext, IDataProtectionKeyContext
 {
     public IdentidadeDbContext(DbContextOptions<IdentidadeDbContext> options) : base(options) { }
 
@@ -10,8 +16,13 @@ public sealed class IdentidadeDbContext : DbContext
     public DbSet<PerfilCliente> PerfisCliente => Set<PerfilCliente>();
     public DbSet<CodigoRecuperacao> CodigosRecuperacao => Set<CodigoRecuperacao>();
 
+    /// <summary>Chaves do Data Protection (XML de cada chave). So o Data Protection le e grava.</summary>
+    public DbSet<DataProtectionKey> DataProtectionKeys => Set<DataProtectionKey>();
+
     protected override void OnModelCreating(ModelBuilder b)
     {
+        b.Entity<DataProtectionKey>().ToTable("data_protection_keys");
+
         var u = b.Entity<Usuario>();
         u.ToTable("usuario");
         u.HasKey(x => x.Id);

@@ -7,13 +7,12 @@ namespace DuplaChance.Identidade;
 /// Cifra o segredo TOTP antes de gravar e decifra na hora de conferir/gerar o codigo (ASP.NET Core
 /// Data Protection). No banco, a coluna TotpSegredo so guarda o texto cifrado.
 ///
-/// PRODUCAO: as chaves do Data Protection precisam de um store persistente e compartilhado entre as
-/// instancias (arquivo em volume, banco, Azure Key Vault...), configurado explicitamente. Sem isso, o
-/// local das chaves depende do ambiente: no perfil do usuario (Windows/Linux com perfil) ou so na
-/// memoria (container sem volume). Chave perdida (reinicio de container, outra instancia) = segredos
-/// ja gravados nao decifram, e todo mundo com 2FA fica sem conseguir passar o codigo (so o reset do
-/// admin resolve). Fica para o endurecimento de producao. Em dev esta ok: o banco InMemory some a
-/// cada reinicio de qualquer forma.
+/// CHAVES: com Postgres (Banco:EmMemoria = false) ficam no proprio banco da Identidade (tabela
+/// data_protection_keys, ver IdentidadeModule): sobrevivem a redeploy e valem para todas as instancias.
+/// Chave perdida = segredos ja gravados nao decifram, e todo mundo com 2FA fica sem conseguir passar o
+/// codigo (so o reset do admin resolve); por isso a tabela nunca deve ser apagada sem o resto do banco.
+/// Em dev InMemory, as chaves ficam no local padrao do ambiente: o banco some a cada reinicio de qualquer
+/// forma.
 /// </summary>
 public sealed class ProtecaoSegredoTotp
 {

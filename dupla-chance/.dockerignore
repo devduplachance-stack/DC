@@ -1,0 +1,20 @@
+# Contexto do docker build: so o necessario para compilar a API.
+**/bin/
+**/obj/
+**/.vs/
+**/.idea/
+**/*.user
+**/node_modules/
+.git
+.gitignore
+.env
+.env.*
+!.env.example
+**/appsettings.*.Local.json
+tests/
+docs/
+*.md
+docker-compose.yml
+Dockerfile
+.dockerignore
+create-solution.*

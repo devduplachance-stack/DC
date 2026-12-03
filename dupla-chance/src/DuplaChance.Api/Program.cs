@@ -58,31 +58,74 @@ builder.Services.AddSwaggerGen(c =>
     });
 });
 
-// --- CORS so em dev: o frontend Next.js (dupla-chance-web) roda em outra porta. ---
-// Em producao, liberar so a origem real do site (configuracao, nunca "*").
-const string CorsFrontendDev = "frontend-dev";
-if (builder.Environment.IsDevelopment())
+// --- CORS: o frontend Next.js (dupla-chance-web) roda em outra origem. Vale em qualquer ambiente,
+// so para as origens de Frontend:Origens (nunca "*"). Em dev, sem config, http://localhost:3000;
+// fora de dev, sem config, nada e liberado (ver OrigensFrontend). ---
+const string CorsFrontend = "frontend";
+var cors = DuplaChance.Api.OrigensFrontend.Ler(builder.Configuration, builder.Environment.IsDevelopment());
+if (cors.Origens.Length > 0)
 {
-    var origens = builder.Configuration.GetSection("Frontend:Origens").Get<string[]>()
-                  ?? new[] { "http://localhost:3000" };
-    builder.Services.AddCors(o => o.AddPolicy(CorsFrontendDev, p => p
-        .WithOrigins(origens)
+    builder.Services.AddCors(o => o.AddPolicy(CorsFrontend, p => p
+        .WithOrigins(cors.Origens)
         .AllowAnyHeader()
         .AllowAnyMethod()));
 }
 
-// --- Health checks: Postgres e Redis (feed morto entra na Semana 3). ---
+// --- Proxy reverso (Railway): o IP real do cliente vem no X-Forwarded-For. Sem isto, todo mundo
+// chega com o IP do proxy e o rate limit do login vira um limite unico para todos. Liga por padrao
+// fora de Development; ProxyReverso:Habilitado (env ProxyReverso__Habilitado) forca ligado/desligado.
+// So use ligado quando o UNICO ingresso for o proxy (caso do Railway): com KnownNetworks/KnownProxies
+// limpos, qualquer origem que alcance a API direto poderia forjar o cabecalho. ForwardLimit = 1 (padrao)
+// usa so o ultimo salto, o que o proxy da plataforma acrescenta; valores anteriores, que o cliente
+// poderia inventar, sao ignorados. ---
+var atrasDeProxy = builder.Configuration.GetValue<bool?>("ProxyReverso:Habilitado") ?? !builder.Environment.IsDevelopment();
+if (atrasDeProxy)
+{
+    builder.Services.Configure<Microsoft.AspNetCore.Builder.ForwardedHeadersOptions>(o =>
+    {
+        o.ForwardedHeaders = Microsoft.AspNetCore.HttpOverrides.ForwardedHeaders.XForwardedFor
+                             | Microsoft.AspNetCore.HttpOverrides.ForwardedHeaders.XForwardedProto;
+        o.ForwardLimit = 1;
+        o.KnownNetworks.Clear();
+        o.KnownProxies.Clear();
+    });
+}
+
+// --- Health checks: Postgres e, se configurado, Redis (feed morto entra na Semana 3). ---
+// As connection strings de dev ficam no appsettings.Development.json; em producao vem de env.
+// Sem ConnectionStrings:Redis (producao hoje), nao ha checagem de Redis e o /health nao depende dele.
 var pg = builder.Configuration.GetConnectionString("Postgres");
 var redis = builder.Configuration.GetConnectionString("Redis");
 var health = builder.Services.AddHealthChecks();
 var bancoEmMemoria = builder.Configuration.GetValue<bool>("Banco:EmMemoria");
-if (!bancoEmMemoria && !string.IsNullOrWhiteSpace(pg)) health.AddNpgSql(pg, name: "postgres");
+if (!bancoEmMemoria)
+{
+    if (!string.IsNullOrWhiteSpace(pg))
+        health.AddNpgSql(pg, name: "postgres");
+    else
+        // Sem connection string a API ainda sobe (o dotnet-ef monta este host em tempo de design),
+        // mas o /health fica vermelho com o motivo, em vez de verde com o banco inacessivel.
+        health.AddCheck("postgres", () => Microsoft.Extensions.Diagnostics.HealthChecks.HealthCheckResult.Unhealthy(
+            "ConnectionStrings:Postgres nao configurada (Banco:EmMemoria = false)."));
+}
 if (!string.IsNullOrWhiteSpace(redis)) health.AddRedis(redis, name: "redis");
 
 var app = builder.Build();
 
-// Dev + Postgres: aplica as migracoes dos 4 contextos antes de qualquer IHostedService subir.
+// Postgres: aplica as migracoes dos 4 contextos antes de qualquer IHostedService subir. Sempre em
+// Development; fora de dev, so com APLICAR_MIGRACOES=true (ver MigracoesDev).
 DuplaChance.Api.MigracoesDev.Aplicar(app);
+
+if (cors.CuringaDescartado)
+    app.Logger.LogWarning("CORS: \"*\" em {Secao} foi ignorado; liste as origens do frontend.", DuplaChance.Api.OrigensFrontend.Secao);
+if (cors.Origens.Length == 0)
+    app.Logger.LogWarning("CORS: nenhuma origem em {Secao}; o navegador nao conseguira chamar a API de outro site.", DuplaChance.Api.OrigensFrontend.Secao);
+else
+    app.Logger.LogInformation("CORS: origens liberadas {Origens}", string.Join(", ", cors.Origens));
+
+// Primeiro de tudo: daqui em diante RemoteIpAddress/Scheme sao os do cliente (log, rate limit).
+if (atrasDeProxy)
+    app.UseForwardedHeaders();
 
 app.UseSerilogRequestLogging();
 
@@ -93,9 +136,11 @@ app.Use(async (http, next) =>
         await next();
 });
 
+if (cors.Origens.Length > 0)
+    app.UseCors(CorsFrontend);
+
 if (app.Environment.IsDevelopment())
 {
-    app.UseCors(CorsFrontendDev);
     app.UseSwagger();
     app.UseSwaggerUI();
 }
@@ -103,8 +148,8 @@ if (app.Environment.IsDevelopment())
 app.UseAuthentication();
 app.UseAuthorization();
 
-// Rate limiter nativo: aplica as politicas declaradas nos endpoints (ex.: login por IP).
-// Atras de proxy, configurar o ForwardedHeaders (X-Forwarded-For) ANTES desta linha.
+// Rate limiter nativo: aplica as politicas declaradas nos endpoints (ex.: login por IP). O IP ja e o
+// do cliente quando ha proxy reverso (UseForwardedHeaders la em cima).
 app.UseRateLimiter();
 
 app.MapHealthChecks("/health");
