@@ -65,7 +65,17 @@ public sealed class IngestaoModule : IModule
                         s.Selecao.Rotulo,
                         s.Preco?.Odd,
                         s.Preco?.Estado.ToString(),
-                        s.Preco?.Version)).ToList())).ToList())).ToList()))
+                        s.Preco?.Version)).ToList())).ToList(),
+                j.Jogo.Liga,
+                j.Jogo.Pais,
+                j.Jogo.Rodada,
+                j.Jogo.LigaLogoUrl,
+                j.Jogo.MandanteLogoUrl,
+                j.Jogo.VisitanteLogoUrl,
+                j.Jogo.Estadio,
+                j.Jogo.Cidade,
+                j.Jogo.Arbitro,
+                j.Jogo.ArbitroPais)).ToList()))
             .AllowAnonymous()
             .WithTags("Ingestao");
 

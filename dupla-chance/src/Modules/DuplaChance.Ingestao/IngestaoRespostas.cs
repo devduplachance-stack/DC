@@ -3,14 +3,38 @@ namespace DuplaChance.Ingestao;
 // Respostas HTTP do modulo de Ingestao (DTOs da API, nao contratos entre modulos).
 // A ordem dos parametros e a ordem das propriedades no JSON.
 
-/// <summary>Um jogo do price book, com os mercados e os precos vigentes.</summary>
+/// <summary>
+/// Um jogo do price book, com os mercados e os precos vigentes. Os metadados (Liga em diante) sao
+/// opcionais e espelham o API-Football (ver Fixture no Shared); null = o feed nao informou. Para agrupar
+/// a vitrine por campeonato, use o par Pais + Liga; a lista continua ordenada por Inicio.
+/// </summary>
+/// <param name="Liga">league.name.</param>
+/// <param name="Pais">league.country.</param>
+/// <param name="Rodada">league.round.</param>
+/// <param name="LigaLogoUrl">league.logo. Null hoje: o front mostra o monograma.</param>
+/// <param name="MandanteLogoUrl">teams.home.logo. Null hoje: o front mostra o monograma.</param>
+/// <param name="VisitanteLogoUrl">teams.away.logo. Null hoje: o front mostra o monograma.</param>
+/// <param name="Estadio">fixture.venue.name.</param>
+/// <param name="Cidade">fixture.venue.city.</param>
+/// <param name="Arbitro">Nome do arbitro (fixture.referee, parte antes da virgula).</param>
+/// <param name="ArbitroPais">Nacionalidade do arbitro (fixture.referee, parte depois da virgula; ex.: "BRA").</param>
 public sealed record PrecosJogoResposta(
     string Jogo,
     string Mandante,
     string Visitante,
     DateTimeOffset Inicio,
     string Status,
-    IReadOnlyList<PrecosMercadoResposta> Mercados);
+    IReadOnlyList<PrecosMercadoResposta> Mercados,
+    string? Liga = null,
+    string? Pais = null,
+    string? Rodada = null,
+    string? LigaLogoUrl = null,
+    string? MandanteLogoUrl = null,
+    string? VisitanteLogoUrl = null,
+    string? Estadio = null,
+    string? Cidade = null,
+    string? Arbitro = null,
+    string? ArbitroPais = null);
 
 public sealed record PrecosMercadoResposta(
     string Mercado,

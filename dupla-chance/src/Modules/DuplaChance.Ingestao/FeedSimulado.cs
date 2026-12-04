@@ -3,8 +3,10 @@ using DuplaChance.Shared.Domain;
 namespace DuplaChance.Ingestao;
 
 /// <summary>
-/// Feed simulado para dev e testes: oito jogos do Brasileirao, cada um com sete mercados, todos
-/// abertos, com precos plausiveis e coerentes entre si.
+/// Feed simulado para dev e testes: oito jogos (seis do Brasileirao e dois da Premier League, para
+/// exercitar o agrupamento por liga/pais), cada um com sete mercados, todos abertos, com precos
+/// plausiveis e coerentes entre si. Cada jogo traz os metadados do API-Football (liga, pais, rodada,
+/// estadio, cidade, arbitro) com valores ilustrativos; os logos ficam null.
 ///
 /// Ids legiveis, sempre {jogo}:{mercado}:{selecao}, para testar no Swagger: jogo "fla-cor", mercado
 /// "fla-cor:1x2", selecao "fla-cor:1x2:casa".
@@ -21,8 +23,6 @@ namespace DuplaChance.Ingestao;
 /// </summary>
 public sealed class FeedSimulado : IOddsFeedSource
 {
-    private const string Competicao = "brasileirao-serie-a";
-
     /// <summary>Margem da casa nos mercados derivados de 2 opcoes (dupla chance usa a mesma, por selecao).</summary>
     private const double MargemDuasOpcoes = 0.06;
     private const double MargemTresOpcoes = 0.08;
@@ -36,10 +36,36 @@ public sealed class FeedSimulado : IOddsFeedSource
         ("pal-sao", "Palmeiras", "São Paulo", 2, 2.10m, 3.20m, 3.60m, 2.00m, 1.75m, 2.4),
         ("gre-int", "Grêmio", "Internacional", 3, 2.40m, 3.10m, 3.00m, 1.80m, 1.95m, 2.5),
         ("cam-cru", "Atlético-MG", "Cruzeiro", 3, 2.05m, 3.30m, 3.70m, 1.85m, 1.90m, 2.5),
-        ("bah-vit", "Bahia", "Vitória", 4, 1.95m, 3.30m, 4.10m, 1.95m, 1.80m, 2.3),
+        ("ars-che", "Arsenal", "Chelsea", 4, 2.05m, 3.50m, 3.50m, 1.80m, 1.95m, 2.7),
         ("for-cea", "Fortaleza", "Ceará", 4, 2.00m, 3.20m, 3.90m, 2.05m, 1.72m, 2.2),
         ("bot-flu", "Botafogo", "Fluminense", 5, 2.20m, 3.20m, 3.30m, 1.88m, 1.88m, 2.5),
-        ("san-vas", "Santos", "Vasco", 6, 2.25m, 3.30m, 3.10m, 1.83m, 1.93m, 2.7),
+        ("liv-mci", "Liverpool", "Manchester City", 6, 2.30m, 3.60m, 2.90m, 1.62m, 2.20m, 3.1),
+    };
+
+    /// <summary>
+    /// Metadados ilustrativos de cada jogo, nos campos do API-Football (ver Fixture). Logos: null (o
+    /// front cai no monograma). Arbitros e rodadas sao plausiveis, nao a escala real.
+    /// </summary>
+    private sealed record Metadados(
+        string Competicao, string Liga, string Pais, string Rodada,
+        string Estadio, string Cidade, string Arbitro, string ArbitroPais);
+
+    private static Metadados Brasileirao(string estadio, string cidade, string arbitro)
+        => new("brasileirao-serie-a", "Brasileirão Série A", "Brasil", "Rodada 32", estadio, cidade, arbitro, "BRA");
+
+    private static Metadados PremierLeague(string estadio, string cidade, string arbitro)
+        => new("premier-league", "Premier League", "Inglaterra", "Rodada 14", estadio, cidade, arbitro, "ENG");
+
+    private static readonly Dictionary<string, Metadados> MetadadosPorJogo = new()
+    {
+        ["fla-cor"] = Brasileirao("Maracanã", "Rio de Janeiro", "Wilton Pereira Sampaio"),
+        ["pal-sao"] = Brasileirao("Allianz Parque", "São Paulo", "Raphael Claus"),
+        ["gre-int"] = Brasileirao("Arena do Grêmio", "Porto Alegre", "Anderson Daronco"),
+        ["cam-cru"] = Brasileirao("Arena MRV", "Belo Horizonte", "Bruno Arleu de Araújo"),
+        ["ars-che"] = PremierLeague("Emirates Stadium", "Londres", "Michael Oliver"),
+        ["for-cea"] = Brasileirao("Arena Castelão", "Fortaleza", "Ramon Abatti Abel"),
+        ["bot-flu"] = Brasileirao("Estádio Nilton Santos", "Rio de Janeiro", "Paulo César Zanovelli"),
+        ["liv-mci"] = PremierLeague("Anfield", "Liverpool", "Anthony Taylor"),
     };
 
     private readonly TimeProvider _relogio;
@@ -60,7 +86,12 @@ public sealed class FeedSimulado : IOddsFeedSource
             var jogoId = new FixtureId(j.Id);
             // 16:00 em Brasilia (19:00 UTC), daqui a alguns dias.
             var inicio = new DateTimeOffset(agora.UtcDateTime.Date.AddDays(j.Dias).AddHours(19), TimeSpan.Zero);
-            jogos.Add(new Fixture(jogoId, Competicao, j.Mandante, j.Visitante, inicio, FixtureStatus.Scheduled));
+            var meta = MetadadosPorJogo[j.Id];
+            jogos.Add(new Fixture(jogoId, meta.Competicao, j.Mandante, j.Visitante, inicio, FixtureStatus.Scheduled,
+                Liga: meta.Liga, Pais: meta.Pais, Rodada: meta.Rodada,
+                LigaLogoUrl: null, MandanteLogoUrl: null, VisitanteLogoUrl: null,
+                Estadio: meta.Estadio, Cidade: meta.Cidade,
+                Arbitro: meta.Arbitro, ArbitroPais: meta.ArbitroPais));
 
             void Mercado(string tipo, string nome, params (string Id, string Rotulo, decimal Odd)[] opcoes)
             {

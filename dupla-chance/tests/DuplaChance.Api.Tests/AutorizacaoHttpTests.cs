@@ -95,6 +95,46 @@ public sealed class AutorizacaoHttpTests
         (await ApiFixture.LerAsync(r)).GetArrayLength().Should().BeGreaterThan(0);
     }
 
+    [Fact]
+    public async Task Precos_trazem_os_metadados_do_jogo_para_agrupar_por_liga()
+    {
+        var jogos = (await ApiFixture.LerAsync(await _api.Http().GetAsync("/api/ingestao/precos"))).EnumerateArray().ToList();
+
+        var fla = jogos.Single(j => j.GetProperty("jogo").GetString() == "fla-cor");
+        fla.GetProperty("liga").GetString().Should().Be("Brasileirão Série A");
+        fla.GetProperty("pais").GetString().Should().Be("Brasil");
+        fla.GetProperty("rodada").GetString().Should().NotBeNullOrWhiteSpace();
+        fla.GetProperty("estadio").GetString().Should().Be("Maracanã");
+        fla.GetProperty("cidade").GetString().Should().Be("Rio de Janeiro");
+        fla.GetProperty("arbitro").GetString().Should().NotBeNullOrWhiteSpace();
+        fla.GetProperty("arbitroPais").GetString().Should().Be("BRA");
+        // Logos: o campo existe e vem null (o front mostra o monograma).
+        foreach (var logo in new[] { "ligaLogoUrl", "mandanteLogoUrl", "visitanteLogoUrl" })
+            fla.GetProperty(logo).ValueKind.Should().Be(System.Text.Json.JsonValueKind.Null);
+
+        jogos.Select(j => j.GetProperty("liga").GetString()).Distinct().Should().Contain(["Brasileirão Série A", "Premier League"]);
+    }
+
+    [Fact]
+    public async Task OpenAPI_descreve_os_metadados_do_jogo_como_opcionais()
+    {
+        var doc = await ApiFixture.LerAsync(await _api.Http().GetAsync("/swagger/v1/swagger.json"));
+        var schema = doc.GetProperty("components").GetProperty("schemas").GetProperty("PrecosJogoResposta");
+        var props = schema.GetProperty("properties");
+        var obrigatorios = schema.TryGetProperty("required", out var req)
+            ? req.EnumerateArray().Select(x => x.GetString()).ToList()
+            : [];
+
+        foreach (var campo in new[] { "liga", "pais", "rodada", "ligaLogoUrl", "mandanteLogoUrl", "visitanteLogoUrl",
+                     "estadio", "cidade", "arbitro", "arbitroPais" })
+        {
+            props.GetProperty(campo).GetProperty("nullable").GetBoolean().Should().BeTrue(campo);
+            obrigatorios.Should().NotContain(campo);
+        }
+        // O contrato antigo continua obrigatorio.
+        obrigatorios.Should().Contain(["jogo", "mandante", "visitante", "inicio", "status", "mercados"]);
+    }
+
     // --- cliente nas rotas de gestao ---
 
     public static TheoryData<string, string> Gestao => new()

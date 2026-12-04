@@ -22,11 +22,39 @@ public sealed class FeedSimuladoTests
     }
 
     [Fact]
-    public void Oito_jogos_brasileiros_com_ids_legiveis()
+    public void Oito_jogos_com_ids_legiveis()
     {
         Lote.Jogos.Select(f => f.Id.Value).Should().BeEquivalentTo(
-            "fla-cor", "pal-sao", "gre-int", "cam-cru", "bah-vit", "for-cea", "bot-flu", "san-vas");
+            "fla-cor", "pal-sao", "gre-int", "cam-cru", "ars-che", "for-cea", "bot-flu", "liv-mci");
         Lote.Jogos.Single(f => f.Id.Value == "cam-cru").Should().Match<Fixture>(f => f.Mandante == "Atlético-MG" && f.Visitante == "Cruzeiro");
+    }
+
+    [Theory]
+    [MemberData(nameof(Jogos))]
+    public void Todo_jogo_tem_os_metadados_do_API_Football_e_logos_nulos(string jogo)
+    {
+        var f = Lote.Jogos.Single(x => x.Id.Value == jogo);
+
+        new[] { f.Liga, f.Pais, f.Rodada, f.Estadio, f.Cidade, f.Arbitro, f.ArbitroPais }
+            .Should().NotContain(v => string.IsNullOrWhiteSpace(v));
+        f.ArbitroPais.Should().MatchRegex("^[A-Z]{3}$");
+        // Sem logo de verdade ainda: o front cai no monograma.
+        new[] { f.LigaLogoUrl, f.MandanteLogoUrl, f.VisitanteLogoUrl }.Should().OnlyContain(v => v == null);
+    }
+
+    [Fact]
+    public void Tem_mais_de_uma_liga_para_o_front_agrupar()
+    {
+        var ligas = Lote.Jogos.GroupBy(f => (f.Pais, f.Liga)).ToDictionary(g => g.Key, g => g.Count());
+
+        ligas.Should().BeEquivalentTo(new Dictionary<(string?, string?), int>
+        {
+            [("Brasil", "Brasileirão Série A")] = 6,
+            [("Inglaterra", "Premier League")] = 2,
+        });
+        // A competicao interna acompanha a liga.
+        Lote.Jogos.Where(f => f.Liga == "Premier League").Should().OnlyContain(f => f.CompetitionId == "premier-league");
+        Lote.Jogos.Where(f => f.Pais == "Brasil").Should().OnlyContain(f => f.CompetitionId == "brasileirao-serie-a");
     }
 
     [Fact]
