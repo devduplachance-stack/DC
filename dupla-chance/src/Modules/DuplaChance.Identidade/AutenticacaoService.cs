@@ -26,12 +26,8 @@ public sealed class OpcoesJwt
     internal SymmetricSecurityKey ChaveDeAssinatura() => new(Encoding.UTF8.GetBytes(Chave));
 }
 
-/// <summary>
-/// Token emitido. DeveAtivarDoisFatores: Admin sem 2FA ativo (o 2FA e obrigatorio para Admin): o
-/// token sai mesmo assim, e o front leva o admin para ativar.
-/// </summary>
-public sealed record TokenEmitido(
-    string Token, DateTimeOffset ExpiraEm, Guid UsuarioId, Perfil Perfil, Guid? ClientId, bool DeveAtivarDoisFatores = false);
+/// <summary>Token emitido. O 2FA e opcional para todos os perfis: quem nao tem recebe o token direto.</summary>
+public sealed record TokenEmitido(string Token, DateTimeOffset ExpiraEm, Guid UsuarioId, Perfil Perfil, Guid? ClientId);
 
 public enum FalhaLogin
 {
@@ -161,8 +157,7 @@ public sealed class AutenticacaoService
             SigningCredentials = new SigningCredentials(_jwt.ChaveDeAssinatura(), SecurityAlgorithms.HmacSha256),
         });
 
-        return new TokenEmitido(token, expira, usuario.Id, usuario.Perfil, clientId,
-            DeveAtivarDoisFatores: usuario.Perfil == Perfil.Admin && !usuario.TotpAtivo);
+        return new TokenEmitido(token, expira, usuario.Id, usuario.Perfil, clientId);
     }
 
     /// <summary>Parametros de validacao: os mesmos que o JwtBearer da API usa (emissor, audiencia, chave, validade).</summary>

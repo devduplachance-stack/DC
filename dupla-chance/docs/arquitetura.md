@@ -80,8 +80,8 @@ As migrações são aditivas e **ainda não foram aplicadas** em nenhum Postgres
 - **Autorização por recurso:** nas ações do cliente, o `clientId` vem **sempre do token**, nunca do
   corpo ou da rota. A aposta ignora o `clienteId` do corpo, e saldo e conta seguem a regra "dono ou
   gestão".
-- **2FA (TOTP):** obrigatório para Admin (o admin semeado já nasce com ele; Admin sem 2FA recebe
-  `deveAtivar2fa` no login).
+- **2FA (TOTP):** opcional para todos os perfis. Qualquer usuário ativa e desativa em `/seguranca`
+  (desativar exige senha e código); quem ativou tem o código exigido no login.
   - **Proteções:** códigos de recuperação de uso único (só o hash no banco), bloqueio de 15 min após
     5 falhas (TOTP e recuperação somados) e o mesmo código não vale duas vezes.
   - **Segredo** cifrado no banco com o Data Protection.
@@ -132,8 +132,8 @@ ator (id, perfil, e-mail), alvo (cliente/bilhete), detalhes e quando.
 - **Auditoria:** o evento não é atômico com a ação. A garantia forte é uma *outbox* no banco de cada
   módulo. O trigger também não cobre `TRUNCATE`.
 - **`registro_bloqueio`:** é só-inserção no código, mas não no banco (falta revogar UPDATE/DELETE).
-- **2FA de Admin:** a exigência hoje é só o aviso `deveAtivar2fa`. Falta o enforcement real
-  (restringir o admin até ativar) e um fluxo de criar admin e gerente, com uma tela de usuários.
+- **2FA:** é opcional, inclusive para Admin. Se a operação real exigir 2FA para gestão, isso volta
+  como regra no login. Falta também um fluxo de criar admin e gerente, com uma tela de usuários.
 - **Rate limit:** é por IP, com janela fixa. Pode precisar de limite também por usuário e de
   coordenação entre instâncias.
 - **Sessão:** não há refresh token nem revogação de JWT. Um token vale até expirar.

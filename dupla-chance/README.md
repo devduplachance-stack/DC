@@ -45,18 +45,16 @@ Criados no startup a partir de `Identidade:SementesDev` no `appsettings.Developm
 
 | Perfil | Login | Senha | 2FA |
 |---|---|---|---|
-| Admin | `admin@duplachance.dev` | `Admin@dev123` | **ativo**, segredo TOTP fixo `JBSWY3DPEHPK3PXP` |
+| Admin | `admin@duplachance.dev` | `Admin@dev123` | não |
 | Gerente | `gerente@duplachance.dev` | `Gerente@dev123` | não |
 
 Clientes não são semeados: cadastre em `POST /api/identidade/cadastro` (ou pela tela de cadastro do
 front). Para testes, o CPF `529.982.247-25` é válido.
 
-**Login do admin (2FA):** o login pede um código de 6 dígitos depois da senha. Duas formas de obter:
-
-- cadastre o segredo `JBSWY3DPEHPK3PXP` num app autenticador (Google Authenticator, 1Password...); ou
-- `GET /api/identidade/2fa/codigo-dev?login=admin@duplachance.dev` devolve o código atual.
-
-Cada código vale **uma vez só**: para logar de novo, espere o código mudar (até 30 s).
+**2FA é opcional:** todos entram só com e-mail e senha. Qualquer perfil pode ativar o 2FA em
+`/seguranca` (e desativar depois, com senha e código). Quem ativou passa a ter o código de 6 dígitos
+pedido no login: em dev, `GET /api/identidade/2fa/codigo-dev?login=...` devolve o código atual. Cada
+código vale **uma vez só**: para logar de novo, espere o código mudar (até 30 s).
 
 ### Endpoints que só existem em Development
 

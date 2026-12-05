@@ -6,8 +6,8 @@ using Xunit;
 
 namespace DuplaChance.Tests;
 
-// Gestao do 2FA: desativar (proprio usuario, senha + codigo), resetar e destravar (Admin), e o
-// aviso deveAtivar2fa no login do Admin sem 2FA. Relogio fixo.
+// Gestao do 2FA: desativar (proprio usuario, senha + codigo), resetar e destravar (Admin), e o 2FA
+// opcional no login (nenhum perfil e obrigado a ter). Relogio fixo.
 public sealed class DoisFatoresGestaoTests : IDisposable
 {
     private const string Segredo = "JBSWY3DPEHPK3PXP";
@@ -138,11 +138,23 @@ public sealed class DoisFatoresGestaoTests : IDisposable
     }
 
     [Fact]
-    public void Admin_nao_desativa_o_proprio_2FA()
+    public void Admin_desativa_o_proprio_2FA_como_qualquer_perfil()
+    {
+        // O 2FA e opcional: o admin sai dele pelo mesmo caminho dos outros (senha + codigo).
+        var (id, _) = ComDoisFatores("admin@exemplo.com", Perfil.Admin);
+
+        Servico().Desativar(id, Senha, TotpAgora(), AtorDe(id, Perfis.Admin)).Falha.Should().BeNull();
+        Recarregar(id).TotpAtivo.Should().BeFalse();
+        Recarregar(id).TotpSegredo.Should().BeNull();
+    }
+
+    [Fact]
+    public void Admin_desativar_continua_exigindo_senha_e_codigo()
     {
         var (id, _) = ComDoisFatores("admin@exemplo.com", Perfil.Admin);
 
-        Servico().Desativar(id, Senha, TotpAgora(), AtorDe(id, Perfis.Admin)).Falha.Should().Be(FalhaDoisFatores.ProibidoParaAdmin);
+        Servico().Desativar(id, "senha-errada", TotpAgora(), AtorDe(id, Perfis.Admin)).Falha.Should().Be(FalhaDoisFatores.SenhaIncorreta);
+        Servico().Desativar(id, Senha, "000000", AtorDe(id, Perfis.Admin)).Falha.Should().Be(FalhaDoisFatores.CodigoInvalido);
         Recarregar(id).TotpAtivo.Should().BeTrue();
     }
 
@@ -254,26 +266,29 @@ public sealed class DoisFatoresGestaoTests : IDisposable
         Servico().Destravar(Guid.NewGuid()).Should().BeNull();
     }
 
-    // --- deveAtivar2fa no login ---
+    // --- 2FA opcional no login ---
 
     [Fact]
-    public void Login_de_admin_sem_2FA_traz_deveAtivar2fa()
+    public void Admin_sem_2FA_recebe_o_token_so_com_email_e_senha_como_o_gerente()
     {
         CriarUsuario("admin@exemplo.com", Perfil.Admin);
+        CriarUsuario("gerente@exemplo.com", Perfil.Gerente);
 
-        var t = Autenticacao().Autenticar("admin@exemplo.com", Senha).Token!;
+        var admin = Autenticacao().Autenticar("admin@exemplo.com", Senha);
+        var gerente = Autenticacao().Autenticar("gerente@exemplo.com", Senha);
 
-        t.Perfil.Should().Be(Perfil.Admin);
-        t.DeveAtivarDoisFatores.Should().BeTrue();
+        admin.Falha.Should().BeNull();
+        admin.Token!.Perfil.Should().Be(Perfil.Admin);
+        gerente.Token!.Perfil.Should().Be(Perfil.Gerente);
     }
 
     [Fact]
-    public void Admin_com_2FA_e_gerente_sem_2FA_nao_trazem_deveAtivar2fa()
+    public void Quem_ativou_o_2FA_continua_precisando_do_codigo_no_login()
     {
+        // Opcional nao e desligado: com o 2FA ativo, o codigo segue obrigatorio para aquele usuario.
         ComDoisFatores("admin@exemplo.com", Perfil.Admin);
-        CriarUsuario("gerente@exemplo.com", Perfil.Gerente);
 
-        Autenticacao().Autenticar("admin@exemplo.com", Senha, TotpAgora()).Token!.DeveAtivarDoisFatores.Should().BeFalse();
-        Autenticacao().Autenticar("gerente@exemplo.com", Senha).Token!.DeveAtivarDoisFatores.Should().BeFalse();
+        Autenticacao().Autenticar("admin@exemplo.com", Senha).Falha.Should().Be(FalhaLogin.CodigoObrigatorio);
+        Autenticacao().Autenticar("admin@exemplo.com", Senha, TotpAgora()).Token.Should().NotBeNull();
     }
 }

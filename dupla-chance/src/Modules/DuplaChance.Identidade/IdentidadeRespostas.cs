@@ -34,8 +34,8 @@ public sealed record CodigosRecuperacaoResposta(IReadOnlyList<string> CodigosRec
 public sealed record CodigoDevResposta(string Login, string Codigo, DateTimeOffset ValidoAte);
 
 /// <summary>
-/// Token emitido no login. Envie como "Authorization: Bearer {token}". DeveAtivar2fa: Admin sem 2FA
-/// ativo (obrigatorio para Admin): o front deve levar para a ativacao.
+/// Token emitido no login. Envie como "Authorization: Bearer {token}". O 2FA e opcional: quem nao
+/// ativou recebe o token so com login e senha, em qualquer perfil.
 /// </summary>
 public sealed record TokenResposta(
     string Token,
@@ -43,8 +43,7 @@ public sealed record TokenResposta(
     DateTimeOffset ExpiraEm,
     Guid UsuarioId,
     string Perfil,
-    Guid? ClientId,
-    bool DeveAtivar2fa);
+    Guid? ClientId);
 
 /// <summary>Usuario criado no cadastro (sem senha nem hash).</summary>
 public sealed record UsuarioResposta(Guid UsuarioId, string Login, string Perfil, Guid? ClientId, DateTimeOffset CriadoEm);

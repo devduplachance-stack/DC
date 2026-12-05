@@ -22,7 +22,10 @@ public enum FalhaDoisFatores
     NaoAtivo,
     /// <summary>Desativar com a senha atual errada (conta no limite de tentativas).</summary>
     SenhaIncorreta,
-    /// <summary>Admin tentando desligar o proprio 2FA (obrigatorio para Admin).</summary>
+    /// <summary>
+    /// Admin tentando resetar o proprio 2FA pela ferramenta de admin (que pula senha e codigo). Para
+    /// sair do 2FA, o proprio usuario usa Desativar, com senha e codigo.
+    /// </summary>
     ProibidoParaAdmin,
 }
 
@@ -128,8 +131,8 @@ public sealed class DoisFatoresService
     /// <summary>
     /// O proprio usuario desliga o 2FA: exige a senha atual E um codigo valido (TOTP ou de
     /// recuperacao). Senha ou codigo errados contam no limite de tentativas; bloqueado, recusa sem
-    /// conferir. Desligado: apaga o segredo e os codigos de recuperacao, e audita. Admin nao pode
-    /// (o 2FA e obrigatorio para Admin).
+    /// conferir. Desligado: apaga o segredo e os codigos de recuperacao, e audita. Vale para qualquer
+    /// perfil: o 2FA e opcional.
     /// </summary>
     public ResultadoDoisFatores Desativar(Guid usuarioId, string? senha, string? codigo, Ator ator)
     {
@@ -138,9 +141,6 @@ public sealed class DoisFatoresService
             return ResultadoDoisFatores.Falhou(FalhaDoisFatores.UsuarioNaoEncontrado, "usuário não encontrado");
         if (!usuario.TotpAtivo)
             return ResultadoDoisFatores.Falhou(FalhaDoisFatores.NaoAtivo, "o 2FA não está ativo");
-        if (usuario.Perfil == Perfil.Admin)
-            return ResultadoDoisFatores.Falhou(FalhaDoisFatores.ProibidoParaAdmin,
-                "o 2FA é obrigatório para Admin e não pode ser desativado pelo próprio admin");
 
         var agora = _relogio.GetUtcNow();
         if (usuario.SegundoFatorBloqueado(agora))
@@ -170,13 +170,14 @@ public sealed class DoisFatoresService
 
     /// <summary>
     /// Admin desliga o 2FA de outro usuario (perdeu o celular e os codigos): apaga segredo e codigos;
-    /// o usuario fica sem 2FA ate reativar. Audita. O proprio admin nao se reseta por aqui.
+    /// o usuario fica sem 2FA ate reativar. Audita. O proprio admin nao se reseta por aqui (o reset
+    /// pula senha e codigo); para sair do proprio 2FA, usa Desativar.
     /// </summary>
     public ResultadoDoisFatores Resetar(Guid usuarioId, Ator admin)
     {
         if (usuarioId == admin.UsuarioId)
             return ResultadoDoisFatores.Falhou(FalhaDoisFatores.ProibidoParaAdmin,
-                "um admin não reseta o próprio 2FA (o 2FA é obrigatório para Admin)");
+                "um admin não reseta o próprio 2FA: para desligar, use Desativar em /seguranca (com senha e código)");
         var usuario = _db.Usuarios.Find(usuarioId);
         if (usuario is null)
             return ResultadoDoisFatores.Falhou(FalhaDoisFatores.UsuarioNaoEncontrado, "usuário não encontrado");

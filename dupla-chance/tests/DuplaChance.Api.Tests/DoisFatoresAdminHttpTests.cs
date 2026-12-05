@@ -7,7 +7,7 @@ using Xunit;
 namespace DuplaChance.Api.Tests;
 
 // Endpoints de gestao do 2FA por HTTP: resetar e destravar so para Admin; desativar pelo proprio
-// usuario; deveAtivar2fa no login.
+// usuario; 2FA opcional (admin entra so com senha e pode ativar e desativar o proprio).
 [Collection(ColecaoApi.Nome)]
 public sealed class DoisFatoresAdminHttpTests
 {
@@ -97,23 +97,58 @@ public sealed class DoisFatoresAdminHttpTests
     }
 
     [Fact]
-    public async Task Admin_nao_desativa_o_proprio_2FA()
+    public async Task Admin_entra_so_com_email_e_senha_como_o_gerente()
     {
-        var r = await _api.Http(_api.TokenAdmin).PostAsJsonAsync("/api/identidade/2fa/desativar",
-            new { senha = "Admin@dev123", codigo = "000000" });
+        foreach (var (login, senha, perfil) in new[]
+                 {
+                     ("admin@duplachance.dev", "Admin@dev123", "Admin"),
+                     ("gerente@duplachance.dev", "Gerente@dev123", "Gerente"),
+                 })
+        {
+            var r = await _api.Http().PostAsJsonAsync("/api/identidade/login", new { login, senha });
 
-        r.StatusCode.Should().Be(HttpStatusCode.Conflict);
-        (await ApiFixture.LerAsync(r)).GetProperty("codigo").GetString().Should().Be("ProibidoParaAdmin");
+            r.StatusCode.Should().Be(HttpStatusCode.OK, await r.Content.ReadAsStringAsync());
+            var corpo = await ApiFixture.LerAsync(r);
+            corpo.GetProperty("perfil").GetString().Should().Be(perfil);
+            corpo.GetProperty("token").GetString().Should().NotBeNullOrEmpty();
+            // Nao ha mais aviso de 2FA obrigatorio no contrato do login.
+            corpo.TryGetProperty("deveAtivar2fa", out _).Should().BeFalse();
+        }
     }
 
     [Fact]
-    public async Task Login_traz_deveAtivar2fa_falso_para_admin_com_2FA_e_para_gerente()
+    public async Task Admin_ativa_e_desativa_o_proprio_2FA_voluntariamente()
     {
-        var gerente = await _api.Http().PostAsJsonAsync("/api/identidade/login",
-            new { login = "gerente@duplachance.dev", senha = "Gerente@dev123" });
-        (await ApiFixture.LerAsync(gerente)).GetProperty("deveAtivar2fa").GetBoolean().Should().BeFalse();
-        // O admin semeado ja nasce com 2FA: o token dele foi emitido no fixture sem pedir ativacao.
-        _api.TokenAdmin.Should().NotBeNullOrEmpty();
+        // Token proprio (o do fixture fica intocado). Ao fim o admin volta a ficar sem 2FA, como semeado.
+        var token = await _api.EntrarAsync("admin@duplachance.dev", "Admin@dev123");
+        var http = _api.Http(token);
+
+        var iniciar = await http.PostAsync("/api/identidade/2fa/iniciar", null);
+        iniciar.StatusCode.Should().Be(HttpStatusCode.OK);
+        var segredo = (await ApiFixture.LerAsync(iniciar)).GetProperty("segredo").GetString()!;
+        var confirmar = await http.PostAsJsonAsync("/api/identidade/2fa/confirmar",
+            new { codigo = CodigoTotp.Gerar(segredo, DateTimeOffset.UtcNow) });
+        try
+        {
+            confirmar.StatusCode.Should().Be(HttpStatusCode.OK, await confirmar.Content.ReadAsStringAsync());
+
+            // Com o 2FA ativo, o login do admin passa a pedir o codigo.
+            var semCodigo = await _api.Http().PostAsJsonAsync("/api/identidade/login",
+                new { login = "admin@duplachance.dev", senha = "Admin@dev123" });
+            semCodigo.StatusCode.Should().Be(HttpStatusCode.Unauthorized);
+        }
+        finally
+        {
+            // Proximo passo do TOTP: o do confirmar ja foi usado e nao vale de novo.
+            var desativar = await http.PostAsJsonAsync("/api/identidade/2fa/desativar",
+                new { senha = "Admin@dev123", codigo = CodigoTotp.Gerar(segredo, DateTimeOffset.UtcNow.AddSeconds(30)) });
+            desativar.StatusCode.Should().Be(HttpStatusCode.OK, await desativar.Content.ReadAsStringAsync());
+        }
+
+        var status = await http.GetAsync("/api/identidade/2fa/status");
+        (await ApiFixture.LerAsync(status)).GetProperty("ativo").GetBoolean().Should().BeFalse();
+        (await _api.Http().PostAsJsonAsync("/api/identidade/login",
+            new { login = "admin@duplachance.dev", senha = "Admin@dev123" })).StatusCode.Should().Be(HttpStatusCode.OK);
     }
 
     [Fact]

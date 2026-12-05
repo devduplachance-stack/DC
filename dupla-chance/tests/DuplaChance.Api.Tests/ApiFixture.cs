@@ -22,14 +22,12 @@ public sealed class ColecaoApi : ICollectionFixture<ApiFixture>
 public sealed record ClienteTeste(string Token, Guid ClienteId, Guid UsuarioId, string Email);
 
 /// <summary>
-/// Sobe a API em memoria (Development: banco InMemory, admin com 2FA e gerente semeados, rotas de
+/// Sobe a API em memoria (Development: banco InMemory, admin e gerente semeados sem 2FA, rotas de
 /// dev mapeadas) e guarda os tokens do gerente e do admin. Cada teste cadastra os proprios clientes
 /// (e-mail e CPF novos), entao os dados de um teste nao interferem nos outros.
 /// </summary>
 public sealed class ApiFixture : IAsyncLifetime
 {
-    // Segredo TOTP fixo do admin semeado em Development (appsettings.Development.json).
-    public const string SegredoAdminDev = "JBSWY3DPEHPK3PXP";
     public static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
 
     private readonly WebApplicationFactory<Program> _fabrica;
@@ -64,7 +62,8 @@ public sealed class ApiFixture : IAsyncLifetime
     public async Task InitializeAsync()
     {
         TokenGerente = await EntrarAsync("gerente@duplachance.dev", "Gerente@dev123");
-        TokenAdmin = await EntrarAdminAsync();
+        // 2FA opcional: o admin semeado entra so com e-mail e senha, como o gerente.
+        TokenAdmin = await EntrarAsync("admin@duplachance.dev", "Admin@dev123");
     }
 
     public Task DisposeAsync()
@@ -87,24 +86,6 @@ public sealed class ApiFixture : IAsyncLifetime
         var r = await Http().PostAsJsonAsync("/api/identidade/login", new { login, senha, codigo });
         r.StatusCode.Should().Be(HttpStatusCode.OK, await r.Content.ReadAsStringAsync());
         return (await LerAsync(r)).GetProperty("token").GetString()!;
-    }
-
-    /// <summary>
-    /// Admin tem 2FA: o TOTP e calculado aqui a partir do segredo fixo de dev. O mesmo codigo nao
-    /// vale duas vezes; se o do passo atual ja tiver sido usado, tenta o do proximo passo (a API
-    /// aceita 1 passo de folga).
-    /// </summary>
-    private async Task<string> EntrarAdminAsync()
-    {
-        foreach (var deslocamento in new[] { 0, 30 })
-        {
-            var codigo = CodigoTotp.Gerar(SegredoAdminDev, DateTimeOffset.UtcNow.AddSeconds(deslocamento));
-            var r = await Http().PostAsJsonAsync("/api/identidade/login",
-                new { login = "admin@duplachance.dev", senha = "Admin@dev123", codigo });
-            if (r.StatusCode == HttpStatusCode.OK)
-                return (await LerAsync(r)).GetProperty("token").GetString()!;
-        }
-        throw new InvalidOperationException("Nao foi possivel logar o admin com o TOTP de dev.");
     }
 
     /// <summary>Cadastra um cliente novo (e-mail e CPF unicos) e faz o login dele.</summary>

@@ -133,7 +133,7 @@ public sealed class IdentidadeModule : IModule
             var r = autenticacao.Autenticar(req.Login, req.Senha, req.Codigo);
             if (r.Token is { } t)
                 return TypedResults.Ok(new TokenResposta(
-                    t.Token, "Bearer", t.ExpiraEm, t.UsuarioId, t.Perfil.ToString(), t.ClientId, t.DeveAtivarDoisFatores));
+                    t.Token, "Bearer", t.ExpiraEm, t.UsuarioId, t.Perfil.ToString(), t.ClientId));
 
             // E-mail ou senha errados: 401 sem corpo, igual para os dois (nao revela quais e-mails
             // existem nem quem tem 2FA). So quem acertou a senha recebe o 401 do 2FA, com corpo.
