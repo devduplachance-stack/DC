@@ -11,9 +11,9 @@ namespace DuplaChance.Ingestao;
 /// <param name="Liga">league.name.</param>
 /// <param name="Pais">league.country.</param>
 /// <param name="Rodada">league.round.</param>
-/// <param name="LigaLogoUrl">league.logo. Null hoje: o front mostra o monograma.</param>
-/// <param name="MandanteLogoUrl">teams.home.logo. Null hoje: o front mostra o monograma.</param>
-/// <param name="VisitanteLogoUrl">teams.away.logo. Null hoje: o front mostra o monograma.</param>
+/// <param name="LigaLogoUrl">URL do escudo da liga. Hoje null: o front mostra o monograma.</param>
+/// <param name="MandanteLogoUrl">Escudo do mandante: caminho RELATIVO da propria API ("/api/escudos/{slug}"); o cliente resolve contra a URL da API. 404 ou null: monograma.</param>
+/// <param name="VisitanteLogoUrl">Escudo do visitante: caminho RELATIVO da propria API ("/api/escudos/{slug}"). 404 ou null: monograma.</param>
 /// <param name="Estadio">fixture.venue.name.</param>
 /// <param name="Cidade">fixture.venue.city.</param>
 /// <param name="Arbitro">Nome do arbitro (fixture.referee, parte antes da virgula).</param>

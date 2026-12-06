@@ -197,6 +197,43 @@ public sealed class AceitacaoApostaTests : IDisposable
     }
 
     [Fact]
+    public void Jogo_que_ja_comecou_recusa_mesmo_com_o_mercado_ainda_aberto_no_feed()
+    {
+        // O feed ainda diz "aberto" (nao atualizou entre os ciclos), mas o inicio ja passou: a
+        // aceitacao recusa pelo relogio do app, sem depender do feed.
+        Liberar(500m);
+        _feed.Definir("sel-0", 2.0m, inicio: DateTimeOffset.UtcNow.AddMinutes(-1));
+
+        var r = _servico.Apostar(Pedido(BetType.Simples, 100m, "req-1", 2.0m));
+
+        DeveRecusarSemReservar(r, "jogo já começou", saldoEsperado: 500m);
+    }
+
+    [Fact]
+    public void Multipla_com_um_jogo_ja_comecado_e_recusada_inteira()
+    {
+        Liberar(500m);
+        _feed.Definir("sel-0", 2.0m, inicio: DateTimeOffset.UtcNow.AddHours(2));
+        _feed.Definir("sel-1", 1.5m, inicio: DateTimeOffset.UtcNow.AddSeconds(-5));
+
+        var r = _servico.Apostar(Pedido(BetType.Multipla, 100m, "req-1", 2.0m, 1.5m));
+
+        DeveRecusarSemReservar(r, "jogo já começou", saldoEsperado: 500m);
+    }
+
+    [Fact]
+    public void Jogo_futuro_aceita_normalmente()
+    {
+        Liberar(500m);
+        _feed.Definir("sel-0", 2.0m, inicio: DateTimeOffset.UtcNow.AddMinutes(5));
+
+        var r = _servico.Apostar(Pedido(BetType.Simples, 100m, "req-1", 2.0m));
+
+        r.Status.Should().Be(PlacementStatus.Aceita);
+        Saldo().Should().Be(400m);
+    }
+
+    [Fact]
     public void Mercado_fechado_recusa()
     {
         Liberar(500m);

@@ -62,7 +62,11 @@ public sealed record Selection(
 /// Relacao autoritativa de uma selecao no catalogo da casa: o mercado e o jogo a que ela pertence.
 /// Quem decide isso e a casa, nunca os ids que vieram do cliente.
 /// </summary>
-public sealed record SelectionLink(SelectionId SelectionId, MarketId MarketId, FixtureId FixtureId);
+/// <param name="InicioJogo">
+/// Inicio do jogo no catalogo da casa (Fixture.Inicio), para a aceitacao recusar aposta em jogo que ja
+/// comecou. Opcional (aditivo): null = a fonte nao informou, e so a checagem do mercado vale.
+/// </param>
+public sealed record SelectionLink(SelectionId SelectionId, MarketId MarketId, FixtureId FixtureId, DateTimeOffset? InicioJogo = null);
 
 /// <summary>Preco versionado. Version + AsOf permitem recusar aposta em odd vencida.</summary>
 public sealed record Price(

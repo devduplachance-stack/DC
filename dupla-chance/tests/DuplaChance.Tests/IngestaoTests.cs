@@ -10,13 +10,14 @@ public sealed class IngestaoTests : IAsyncLifetime
 {
     private static readonly DateTimeOffset Agora = new(2026, 11, 20, 12, 0, 0, TimeSpan.Zero);
 
-    private readonly PriceBook _book = new();
+    private readonly PriceBook _book;
     private readonly PriceBookOddsPort _porta;
     private readonly AtualizadorPrecos _atualizador;
 
     public IngestaoTests()
     {
         var relogio = new RelogioFixo(Agora);
+        _book = new PriceBook(relogio);
         _porta = new PriceBookOddsPort(_book);
         _atualizador = new AtualizadorPrecos(new FeedSimulado(relogio), _book, relogio);
     }
@@ -48,7 +49,8 @@ public sealed class IngestaoTests : IAsyncLifetime
         var v = _porta.ObterVinculo(new SelectionId("pal-sao:ambas_marcam:nao"));
 
         v.Should().Be(new SelectionLink(
-            new SelectionId("pal-sao:ambas_marcam:nao"), new MarketId("pal-sao:ambas_marcam"), new FixtureId("pal-sao")));
+            new SelectionId("pal-sao:ambas_marcam:nao"), new MarketId("pal-sao:ambas_marcam"), new FixtureId("pal-sao"),
+            InicioJogo: new DateTimeOffset(2026, 11, 22, 19, 0, 0, TimeSpan.Zero))); // 2 dias depois, 16h de Brasilia
         _porta.ObterVinculo(new SelectionId("nao-existe")).Should().BeNull();
     }
 
@@ -160,7 +162,7 @@ public sealed class IngestaoTests : IAsyncLifetime
     [Fact]
     public void Lote_so_de_precos_nao_reordena_e_item_novo_entra_no_fim()
     {
-        var book = new PriceBook();
+        var book = new PriceBook(TimeProvider.System);
         var agora = DateTimeOffset.UtcNow;
         var jogo = new Fixture(new FixtureId("j"), "c", "A", "B", agora.AddDays(1), FixtureStatus.Scheduled);
         Market Mercado(string id) => new(new MarketId(id), jogo.Id, id, id, PriceState.Open);

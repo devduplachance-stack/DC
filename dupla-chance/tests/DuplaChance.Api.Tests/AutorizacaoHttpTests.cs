@@ -108,9 +108,10 @@ public sealed class AutorizacaoHttpTests
         fla.GetProperty("cidade").GetString().Should().Be("Rio de Janeiro");
         fla.GetProperty("arbitro").GetString().Should().NotBeNullOrWhiteSpace();
         fla.GetProperty("arbitroPais").GetString().Should().Be("BRA");
-        // Logos: o campo existe e vem null (o front mostra o monograma).
-        foreach (var logo in new[] { "ligaLogoUrl", "mandanteLogoUrl", "visitanteLogoUrl" })
-            fla.GetProperty(logo).ValueKind.Should().Be(System.Text.Json.JsonValueKind.Null);
+        // Escudos pela propria API (cache sob demanda); a liga fica no monograma.
+        fla.GetProperty("ligaLogoUrl").ValueKind.Should().Be(System.Text.Json.JsonValueKind.Null);
+        fla.GetProperty("mandanteLogoUrl").GetString().Should().Be("/api/escudos/flamengo");
+        fla.GetProperty("visitanteLogoUrl").GetString().Should().Be("/api/escudos/corinthians");
 
         jogos.Select(j => j.GetProperty("liga").GetString()).Distinct().Should().Contain(["Brasileirão Série A", "Premier League"]);
     }

@@ -18,9 +18,12 @@ public sealed record JogoNoBook(Fixture Jogo, IReadOnlyList<MercadoNoBook> Merca
 /// Singleton e thread-safe (toda leitura e escrita passa pela mesma trava; as operacoes sao curtas).
 /// Regra de ouro: na duvida, indisponivel. Mercado que nao esta no book esta fechado; selecao
 /// sem preco nao tem preco; preco de mercado fechado sai como Suspended.
+/// Jogo cujo inicio ja chegou fecha os mercados na hora da leitura (pelo relogio do app), mesmo que o
+/// feed ainda diga "agendado": nao depende do proximo ciclo do feed, vale para qualquer fonte.
 /// </summary>
 public sealed class PriceBook
 {
+    private readonly TimeProvider _relogio;
     private readonly object _trava = new();
     private readonly Dictionary<FixtureId, Fixture> _jogos = new();
     private readonly Dictionary<MarketId, Market> _mercados = new();
@@ -32,6 +35,8 @@ public sealed class PriceBook
     // alfabetica dos ids. Lotes seguintes so de preco nao reordenam; itens novos entram no fim.
     private readonly Dictionary<MarketId, int> _ordemMercados = new();
     private readonly Dictionary<SelectionId, int> _ordemSelecoes = new();
+
+    public PriceBook(TimeProvider relogio) => _relogio = relogio;
 
     public DateTimeOffset? UltimaAtualizacao { get; private set; }
 
@@ -57,11 +62,11 @@ public sealed class PriceBook
         {
             if (!_selecoes.TryGetValue(selecao, out var s) || !_mercados.TryGetValue(s.MarketId, out var m))
                 return null;
-            return new SelectionLink(s.Id, m.Id, m.FixtureId);
+            return new SelectionLink(s.Id, m.Id, m.FixtureId, _jogos.GetValueOrDefault(m.FixtureId)?.Inicio);
         }
     }
 
-    /// <summary>Aberto = o mercado esta no book, esta Open e o jogo ainda aceita aposta.</summary>
+    /// <summary>Aberto = o mercado esta no book, esta Open e o jogo ainda nao comecou nem foi encerrado.</summary>
     public bool MercadoAberto(MarketId mercado)
     {
         lock (_trava)
@@ -103,6 +108,24 @@ public sealed class PriceBook
     }
 
     /// <summary>
+    /// Troca o book inteiro pelo lote (troca de fonte: simulado -> real ou vice-versa), para nao
+    /// misturar jogos de fontes diferentes. Devolve quantos precos entraram.
+    /// </summary>
+    public int Substituir(LoteOdds lote, DateTimeOffset agora)
+    {
+        lock (_trava)
+        {
+            _jogos.Clear();
+            _mercados.Clear();
+            _selecoes.Clear();
+            _precos.Clear();
+            _ordemMercados.Clear();
+            _ordemSelecoes.Clear();
+            return Atualizar(lote, agora);
+        }
+    }
+
+    /// <summary>
     /// Copia do book inteiro, jogo -> mercado -> selecao, para listar. Jogos por data de inicio;
     /// mercados e selecoes na ordem em que o feed os mandou.
     /// </summary>
@@ -136,8 +159,11 @@ public sealed class PriceBook
         if (!_mercados.TryGetValue(mercado, out var m) || m.Estado != PriceState.Open)
             return false;
 
-        // Jogo encerrado, adiado, abandonado ou suspenso fecha os mercados dele.
+        // Jogo encerrado, adiado, abandonado ou suspenso fecha os mercados dele. E jogo cujo inicio ja
+        // chegou tambem, mesmo "agendado" no feed: sem isso, entre dois ciclos do feed, a odd pre-jogo
+        // seguiria aberta com a bola rolando.
         return _jogos.TryGetValue(m.FixtureId, out var j)
-               && j.Status is FixtureStatus.Scheduled or FixtureStatus.Live;
+               && j.Status is FixtureStatus.Scheduled or FixtureStatus.Live
+               && _relogio.GetUtcNow() < j.Inicio;
     }
 }

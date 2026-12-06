@@ -64,13 +64,19 @@ public sealed class BetAcceptanceService : IBetAcceptanceService
         if (aposta.Tipo == BetType.Multipla && vinculos.Select(v => v.FixtureId).Distinct().Count() < vinculos.Count)
             return Recusar("seleções do mesmo jogo não podem compor múltipla");
 
-        // 3) Precos da casa: mercado aberto, selecao disponivel e odd igual a que o cliente viu.
+        // 3) Precos da casa: jogo ainda nao comecou, mercado aberto, selecao disponivel e odd igual a
+        //    que o cliente viu. O inicio vem do catalogo da casa e o "agora" do relogio do app: esta e a
+        //    defesa que vale, independente do que o front mostra ou de o feed ja ter atualizado o status.
+        var agora = _relogio.GetUtcNow();
         var selecoes = new List<BilheteSelecao>(aposta.Selecoes.Count);
         var oddTotal = 1m;
         for (var i = 0; i < aposta.Selecoes.Count; i++)
         {
             var s = aposta.Selecoes[i];
             var vinculo = vinculos[i];
+
+            if (vinculo.InicioJogo is { } inicio && inicio <= agora)
+                return Recusar("jogo já começou");
 
             if (!_odds.MercadoAberto(vinculo.MarketId))
                 return Recusar("mercado fechado");

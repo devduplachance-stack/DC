@@ -30,7 +30,7 @@ public sealed class CicloSemanalTests : IDisposable
     [Fact]
     public async Task Semana_completa_credito_aposta_liquidacao_e_fechamento()
     {
-        var book = new PriceBook();
+        var book = new PriceBook(_relogio);
         await new AtualizadorPrecos(new FeedSimulado(_relogio), book, _relogio).AtualizarPrecosAsync();
 
         var carteira = new WalletService(_bancoCarteira.Db, _relogio);
@@ -45,8 +45,9 @@ public sealed class CicloSemanalTests : IDisposable
         carteira.LiberarCredito(cliente, new Money(500m), "credito:seg");
         carteira.SaldoDisponivel(cliente).Amount.Should().Be(500m);
 
-        // Quarta: R$ 100 no Flamengo a 1,85.
-        _relogio.Agora = Corte.AddDays(-4);
+        // Quarta, 11:59 de Brasilia: R$ 100 no Flamengo a 1,85 (o Fla x Cor e na quarta as 16h; depois
+        // do inicio a aposta seria recusada: "jogo já começou").
+        _relogio.Agora = Corte.AddDays(-4).AddHours(-12);
         var aposta = aceitacao.Apostar(new BetSlipInput(
             cliente, BetType.Simples,
             new List<BetSelectionInput>

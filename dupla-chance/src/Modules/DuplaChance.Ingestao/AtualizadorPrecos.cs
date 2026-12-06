@@ -6,12 +6,17 @@ namespace DuplaChance.Ingestao;
 
 public sealed record ResultadoAtualizacao(string Fonte, int Jogos, int Mercados, int PrecosAplicados, DateTimeOffset Em);
 
-/// <summary>Puxa do feed ativo e preenche o price book.</summary>
+/// <summary>
+/// Puxa do feed ativo e preenche o price book. Se a fonte que entregou mudou desde o ultimo lote
+/// (fallback simulado -> real), o book e trocado inteiro em vez de mesclado. Uma atualizacao por vez.
+/// </summary>
 public sealed class AtualizadorPrecos
 {
     private readonly IOddsFeedSource _fonte;
     private readonly PriceBook _book;
     private readonly TimeProvider _relogio;
+    private readonly SemaphoreSlim _uma = new(1, 1);
+    private string? _fonteDoBook;
 
     public AtualizadorPrecos(IOddsFeedSource fonte, PriceBook book, TimeProvider relogio)
     {
@@ -24,10 +29,22 @@ public sealed class AtualizadorPrecos
 
     public async Task<ResultadoAtualizacao> AtualizarPrecosAsync(CancellationToken ct = default)
     {
-        var lote = await _fonte.BuscarAsync(ct);
-        var agora = _relogio.GetUtcNow();
-        var aplicados = _book.Atualizar(lote, agora);
-        return new ResultadoAtualizacao(_fonte.Nome, lote.Jogos.Count, lote.Mercados.Count, aplicados, agora);
+        await _uma.WaitAsync(ct);
+        try
+        {
+            var lote = await _fonte.BuscarAsync(ct);
+            var fonte = _fonte.Nome; // depois de buscar: com fallback, e quem entregou
+            var agora = _relogio.GetUtcNow();
+            var aplicados = _fonteDoBook is not null && _fonteDoBook != fonte
+                ? _book.Substituir(lote, agora)
+                : _book.Atualizar(lote, agora);
+            _fonteDoBook = fonte;
+            return new ResultadoAtualizacao(fonte, lote.Jogos.Count, lote.Mercados.Count, aplicados, agora);
+        }
+        finally
+        {
+            _uma.Release();
+        }
     }
 }
 

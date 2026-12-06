@@ -4,6 +4,10 @@
   </ItemGroup>
   <ItemGroup>
     <PackageReference Include="StackExchange.Redis" />
+    <!-- Cache de escudos (Escudos/): Postgres em producao, InMemory em dev (Banco:EmMemoria). -->
+    <PackageReference Include="Microsoft.EntityFrameworkCore" />
+    <PackageReference Include="Npgsql.EntityFrameworkCore.PostgreSQL" />
+    <PackageReference Include="Microsoft.EntityFrameworkCore.InMemory" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\\..\\DuplaChance.Shared\\DuplaChance.Shared.csproj" />

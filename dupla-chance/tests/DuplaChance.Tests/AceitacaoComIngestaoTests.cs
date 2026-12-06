@@ -16,7 +16,9 @@ public sealed class AceitacaoComIngestaoTests : IAsyncLifetime, IDisposable
 {
     private readonly CarteiraDbTeste _bancoCarteira = new();
     private readonly OrquestradorDbTeste _bancoBilhetes = new();
-    private readonly PriceBook _book = new();
+    // Relogio do app no teste: comeca "agora" (jogos do feed simulado no futuro) e pode andar.
+    private readonly RelogioFixo _relogio = new(DateTimeOffset.UtcNow);
+    private readonly PriceBook _book;
     private readonly AtualizadorPrecos _atualizador;
     private readonly WalletService _carteira;
     private readonly BetAcceptanceService _aceitacao;
@@ -24,7 +26,8 @@ public sealed class AceitacaoComIngestaoTests : IAsyncLifetime, IDisposable
 
     public AceitacaoComIngestaoTests()
     {
-        _atualizador = new AtualizadorPrecos(new FeedSimulado(TimeProvider.System), _book, TimeProvider.System);
+        _book = new PriceBook(_relogio);
+        _atualizador = new AtualizadorPrecos(new FeedSimulado(_relogio), _book, _relogio);
         _carteira = new WalletService(_bancoCarteira.Db);
         _aceitacao = new BetAcceptanceService(
             _bancoBilhetes.Db,
@@ -32,7 +35,7 @@ public sealed class AceitacaoComIngestaoTests : IAsyncLifetime, IDisposable
             new PriceBookOddsPort(_book),
             new RiskEvaluator(Options.Create(new ParametrosRisco())),
             _carteira,
-            TimeProvider.System);
+            _relogio);
     }
 
     public async Task InitializeAsync()
@@ -127,5 +130,59 @@ public sealed class AceitacaoComIngestaoTests : IAsyncLifetime, IDisposable
         r.Status.Should().Be(PlacementStatus.Recusada);
         r.Motivo.Should().Be("seleção indisponível");
         Saldo().Should().Be(500m);
+    }
+
+    // ---------- jogo que ja comecou (o feed ainda diz "agendado") ----------
+
+    private DateTimeOffset InicioFlaCor() => _book.Listar().Single(j => j.Jogo.Id.Value == "fla-cor").Jogo.Inicio;
+
+    [Fact]
+    public void Aposta_em_jogo_com_inicio_no_passado_e_recusada()
+    {
+        // O relogio passa do inicio sem nenhuma atualizacao do feed: o jogo segue Scheduled no book.
+        _relogio.Agora = InicioFlaCor().AddMinutes(1);
+        _book.Listar().Single(j => j.Jogo.Id.Value == "fla-cor").Jogo.Status.Should().Be(FixtureStatus.Scheduled);
+
+        var r = _aceitacao.Apostar(Aposta(100m, "req-1", ("fla-cor", "fla-cor:1x2", "fla-cor:1x2:casa", 1.85m)));
+
+        r.Status.Should().Be(PlacementStatus.Recusada);
+        r.Motivo.Should().Be("jogo já começou");
+        Saldo().Should().Be(500m);
+        _bancoBilhetes.Db.Bilhetes.Should().BeEmpty();
+    }
+
+    [Fact]
+    public void No_horario_exato_do_inicio_ja_recusa()
+    {
+        _relogio.Agora = InicioFlaCor();
+
+        _aceitacao.Apostar(Aposta(100m, "req-1", ("fla-cor", "fla-cor:1x2", "fla-cor:1x2:casa", 1.85m)))
+            .Motivo.Should().Be("jogo já começou");
+    }
+
+    [Fact]
+    public void Um_minuto_antes_do_inicio_aceita_normalmente()
+    {
+        _relogio.Agora = InicioFlaCor().AddMinutes(-1);
+
+        var r = _aceitacao.Apostar(Aposta(100m, "req-1", ("fla-cor", "fla-cor:1x2", "fla-cor:1x2:casa", 1.85m)));
+
+        r.Status.Should().Be(PlacementStatus.Aceita);
+        Saldo().Should().Be(400m);
+    }
+
+    [Fact]
+    public void Ao_servir_os_mercados_de_jogo_ja_comecado_saem_fechados_e_os_futuros_abertos()
+    {
+        _relogio.Agora = InicioFlaCor().AddMinutes(1);
+
+        var jogos = _book.Listar();
+
+        jogos.Single(j => j.Jogo.Id.Value == "fla-cor").Mercados.Should().OnlyContain(m => !m.Aberto);
+        jogos.Where(j => j.Jogo.Inicio > _relogio.Agora).Should().NotBeEmpty()
+            .And.OnlyContain(j => j.Mercados.All(m => m.Aberto));
+        // O preco segue no book, mas sai Suspended (o front desabilita a odd).
+        _book.ObterPreco(new SelectionId("fla-cor:1x2:casa"))!.Estado.Should().Be(PriceState.Suspended);
+        _book.MercadoAberto(new MarketId("fla-cor:1x2")).Should().BeFalse();
     }
 }

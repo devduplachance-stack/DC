@@ -6,7 +6,8 @@ namespace DuplaChance.Ingestao;
 /// Feed simulado para dev e testes: oito jogos (seis do Brasileirao e dois da Premier League, para
 /// exercitar o agrupamento por liga/pais), cada um com sete mercados, todos abertos, com precos
 /// plausiveis e coerentes entre si. Cada jogo traz os metadados do API-Football (liga, pais, rodada,
-/// estadio, cidade, arbitro) com valores ilustrativos; os logos ficam null.
+/// estadio, cidade, arbitro) com valores ilustrativos. Escudos: /api/escudos/{slug do time}, servidos
+/// pela propria API (cache sob demanda, ver Escudos/); a liga fica sem logo (monograma).
 ///
 /// Ids legiveis, sempre {jogo}:{mercado}:{selecao}, para testar no Swagger: jogo "fla-cor", mercado
 /// "fla-cor:1x2", selecao "fla-cor:1x2:casa".
@@ -43,8 +44,8 @@ public sealed class FeedSimulado : IOddsFeedSource
     };
 
     /// <summary>
-    /// Metadados ilustrativos de cada jogo, nos campos do API-Football (ver Fixture). Logos: null (o
-    /// front cai no monograma). Arbitros e rodadas sao plausiveis, nao a escala real.
+    /// Metadados ilustrativos de cada jogo, nos campos do API-Football (ver Fixture). Arbitros e rodadas
+    /// sao plausiveis, nao a escala real.
     /// </summary>
     private sealed record Metadados(
         string Competicao, string Liga, string Pais, string Rodada,
@@ -89,7 +90,8 @@ public sealed class FeedSimulado : IOddsFeedSource
             var meta = MetadadosPorJogo[j.Id];
             jogos.Add(new Fixture(jogoId, meta.Competicao, j.Mandante, j.Visitante, inicio, FixtureStatus.Scheduled,
                 Liga: meta.Liga, Pais: meta.Pais, Rodada: meta.Rodada,
-                LigaLogoUrl: null, MandanteLogoUrl: null, VisitanteLogoUrl: null,
+                LigaLogoUrl: null,
+                MandanteLogoUrl: Escudos.SlugEscudo.Url(j.Mandante), VisitanteLogoUrl: Escudos.SlugEscudo.Url(j.Visitante),
                 Estadio: meta.Estadio, Cidade: meta.Cidade,
                 Arbitro: meta.Arbitro, ArbitroPais: meta.ArbitroPais));
 

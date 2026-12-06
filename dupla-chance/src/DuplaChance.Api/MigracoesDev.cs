@@ -3,7 +3,7 @@ using Microsoft.EntityFrameworkCore;
 namespace DuplaChance.Api;
 
 /// <summary>
-/// Aplica no startup as migracoes pendentes dos 4 contextos (Postgres, Banco:EmMemoria = false):
+/// Aplica no startup as migracoes pendentes dos 5 contextos (Postgres, Banco:EmMemoria = false):
 /// <list type="bullet">
 /// <item>Development: sempre, para o dev nao depender do dotnet-ef (comportamento de antes).</item>
 /// <item>Fora de Development: SO com a env explicita APLICAR_MIGRACOES=true. Feito para o deploy de
@@ -45,6 +45,7 @@ internal static class MigracoesDev
         Migrar(sp.GetRequiredService<DuplaChance.Auditoria.AuditoriaDbContext>(), log, rotulo, dev);
         Migrar(sp.GetRequiredService<DuplaChance.Carteira.CarteiraDbContext>(), log, rotulo, dev);
         Migrar(sp.GetRequiredService<DuplaChance.Orquestrador.OrquestradorDbContext>(), log, rotulo, dev);
+        Migrar(sp.GetRequiredService<DuplaChance.Ingestao.Escudos.EscudosDbContext>(), log, rotulo, dev);
     }
 
     private static void Migrar(DbContext db, ILogger log, string rotulo, bool dev)

@@ -31,15 +31,29 @@ public sealed class FeedSimuladoTests
 
     [Theory]
     [MemberData(nameof(Jogos))]
-    public void Todo_jogo_tem_os_metadados_do_API_Football_e_logos_nulos(string jogo)
+    public void Todo_jogo_tem_os_metadados_do_API_Football_e_os_escudos_reais(string jogo)
     {
         var f = Lote.Jogos.Single(x => x.Id.Value == jogo);
 
         new[] { f.Liga, f.Pais, f.Rodada, f.Estadio, f.Cidade, f.Arbitro, f.ArbitroPais }
             .Should().NotContain(v => string.IsNullOrWhiteSpace(v));
         f.ArbitroPais.Should().MatchRegex("^[A-Z]{3}$");
-        // Sem logo de verdade ainda: o front cai no monograma.
-        new[] { f.LigaLogoUrl, f.MandanteLogoUrl, f.VisitanteLogoUrl }.Should().OnlyContain(v => v == null);
+        // Escudos servidos pela propria API (cache sob demanda); a liga fica no monograma.
+        f.MandanteLogoUrl.Should().MatchRegex("^/api/escudos/[a-z0-9]+(-[a-z0-9]+)*$");
+        f.VisitanteLogoUrl.Should().MatchRegex("^/api/escudos/[a-z0-9]+(-[a-z0-9]+)*$");
+        f.LigaLogoUrl.Should().BeNull();
+    }
+
+    [Fact]
+    public void Escudos_apontam_para_o_slug_do_nome_do_time()
+    {
+        var fla = Lote.Jogos.Single(f => f.Id.Value == "fla-cor");
+        fla.MandanteLogoUrl.Should().Be("/api/escudos/flamengo");
+        fla.VisitanteLogoUrl.Should().Be("/api/escudos/corinthians");
+
+        Lote.Jogos.Single(f => f.Id.Value == "pal-sao").VisitanteLogoUrl.Should().Be("/api/escudos/sao-paulo");
+        Lote.Jogos.Single(f => f.Id.Value == "cam-cru").MandanteLogoUrl.Should().Be("/api/escudos/atletico-mg");
+        Lote.Jogos.Single(f => f.Id.Value == "liv-mci").VisitanteLogoUrl.Should().Be("/api/escudos/manchester-city");
     }
 
     [Fact]

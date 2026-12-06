@@ -16,12 +16,13 @@ internal sealed class FeedFalso : IOddsIngestionPort
 
     public void Definir(
         string selecao, decimal odd, PriceState estado = PriceState.Open, long versao = 1,
-        string? mercado = null, string? jogo = null)
+        string? mercado = null, string? jogo = null, DateTimeOffset? inicio = null)
     {
         var id = new SelectionId(selecao);
         _precos[id] = new Price(id, odd, estado, versao, DateTimeOffset.UtcNow);
-        if (mercado is not null || jogo is not null || !_vinculos.ContainsKey(id))
-            _vinculos[id] = new SelectionLink(id, new MarketId(mercado ?? MercadoPadrao(selecao)), new FixtureId(jogo ?? JogoPadrao(selecao)));
+        if (mercado is not null || jogo is not null || inicio is not null || !_vinculos.ContainsKey(id))
+            _vinculos[id] = new SelectionLink(
+                id, new MarketId(mercado ?? MercadoPadrao(selecao)), new FixtureId(jogo ?? JogoPadrao(selecao)), inicio);
     }
 
     public static string MercadoPadrao(string selecao) => $"mkt-{selecao}";
