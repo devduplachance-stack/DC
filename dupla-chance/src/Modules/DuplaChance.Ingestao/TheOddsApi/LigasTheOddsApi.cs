@@ -20,8 +20,9 @@ public sealed record LigaTheOddsApi(
 /// mapa fica sem liga (o front agrupa em "Outros jogos"). Tambem e o gate dos badges de liga: so os
 /// slugs daqui resolvem em /api/escudos/liga/{slug}.
 /// Pais: no formato do componente Bandeira do front (Brasil, Inglaterra, França, Itália, Espanha);
-/// continentais (Champions, Liga Europa) ficam null, sem bandeira.
-/// Ids do TheSportsDB conferidos em lookupleague.php (2026-12-09), todos com strBadge.
+/// os demais paises, os continentais (UEFA, CONMEBOL) e NBA/NFL ficam null, sem bandeira.
+/// Ids do TheSportsDB conferidos em lookupleague.php (2026-12-09), todos com strBadge. Liga sem badge
+/// la (ou id errado) cai no monograma do front: o cache guarda o negativo e nao quebra nada.
 /// </summary>
 public static class LigasTheOddsApi
 {
@@ -43,6 +44,31 @@ public static class LigasTheOddsApi
         new("soccer_france_ligue_one", "Ligue 1", "França", "ligue-1", "4334"),
         new("soccer_italy_serie_a", "Serie A", "Itália", "serie-a-italia", "4332"),
         new("soccer_spain_la_liga", "LaLiga", "Espanha", "laliga", "4335"),
+
+        // Futebol: ligas nacionais. Pais so onde o Bandeira desenha (Brasil, Inglaterra, Franca, Italia,
+        // Espanha); o resto fica null (sem bandeira).
+        new("soccer_efl_champ", "Championship", "Inglaterra", "championship", "4329"),
+        new("soccer_germany_bundesliga", "Bundesliga", null, "bundesliga", "4331"),
+        new("soccer_portugal_primeira_liga", "Liga Portugal", null, "liga-portugal", "4344"),
+        new("soccer_netherlands_eredivisie", "Eredivisie", null, "eredivisie", "4337"),
+        new("soccer_belgium_first_div", "Pro League", null, "pro-league", "4338"),
+        new("soccer_turkey_super_league", "Süper Lig", null, "super-lig", "4339"),
+        new("soccer_spl", "Premiership", null, "premiership-escocia", "4330"),
+        new("soccer_greece_super_league", "Super League Grécia", null, "super-league-grecia", "4336"),
+        new("soccer_brazil_campeonato", "Brasileirão Série A", "Brasil", "brasileirao-serie-a", "4351"),
+        new("soccer_brazil_serie_b", "Brasileirão Série B", "Brasil", "brasileirao-serie-b", "4404"),
+        new("soccer_brazil_copa_brasil", "Copa do Brasil", "Brasil", "copa-do-brasil", "4725"),
+        new("soccer_argentina_primera_division", "Primera División", null, "primera-division-argentina", "4406"),
+        new("soccer_usa_mls", "MLS", null, "mls", "4346"),
+
+        // Futebol: continentais (sem pais).
+        new("soccer_uefa_europa_conference_league", "Conference League", null, "conference-league", "5071"),
+        new("soccer_conmebol_copa_libertadores", "Copa Libertadores", null, "copa-libertadores", "4501"),
+        new("soccer_conmebol_copa_sudamericana", "Copa Sudamericana", null, "copa-sudamericana", "4724"),
+
+        // Sem empate (moneyline de 2 vias, ver TheOddsApiMapeador): sem pais.
+        new("basketball_nba", "NBA", null, "nba", "4387"),
+        new("americanfootball_nfl", "NFL", null, "nfl", "4391"),
     ];
 
     private static readonly Dictionary<string, LigaTheOddsApi> PorSportKey =

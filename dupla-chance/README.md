@@ -34,7 +34,7 @@ dotnet run --project src/DuplaChance.Api
   dotnet run --project src/DuplaChance.Api --launch-profile postgres   # = Banco__EmMemoria=false
   ```
   Em Development com `Banco:EmMemoria = false`, a API aplica no startup as migrações pendentes dos
-  5 contextos (Identidade, Auditoria, Carteira, Orquestrador, Escudos); não precisa do `dotnet-ef`. Fora de
+  6 contextos (Identidade, Auditoria, Carteira, Orquestrador, Escudos, BackOffice); não precisa do `dotnet-ef`. Fora de
   Development ela não migra nada.
 - Health check em `/health`. Sem Redis rodando, ele responde 503 (a checagem do Redis falha);
   isso não impede o resto da API.
@@ -80,7 +80,7 @@ Saldo, conta, crédito, bilhetes e liquidação existem em **todos os ambientes*
 |---|---|---|
 | `Banco:EmMemoria` | `appsettings.Development.json` (`true`); ausente em produção (= `false`) | `true` = EF InMemory; `false` = Postgres de `ConnectionStrings:Postgres` |
 | `ConnectionStrings:Postgres` / `:Redis` | dev: `appsettings.Development.json` (`docker-compose.yml`); produção: env | sem Redis configurado, o `/health` não o checa |
-| `APLICAR_MIGRACOES` | env, só fora de Development | `true` = aplica as migrações dos 5 contextos no startup (instância única); em dev elas sempre rodam |
+| `APLICAR_MIGRACOES` | env, só fora de Development | `true` = aplica as migrações dos 6 contextos no startup (instância única); em dev elas sempre rodam |
 | `Jwt:Emissor`, `Jwt:Audiencia`, `Jwt:ValidadeMinutos` | `appsettings.json` | parâmetros do token (60 min) |
 | `Jwt:Chave` | `appsettings.Development.json` | chave simétrica (≥ 32 bytes). **Em produção vem de secret** (`Jwt__Chave`), nunca de arquivo; sem ela a API não sobe |
 | `LimiteLogin:Requisicoes`, `:JanelaSegundos` | `appsettings.json` (10 / 60 s) | rate limit do login por IP (429 ao exceder) |

@@ -35,7 +35,7 @@ public sealed class CicloSemanalTests : IDisposable
 
         var carteira = new WalletService(_bancoCarteira.Db, _relogio);
         var aceitacao = new BetAcceptanceService(
-            _bancoBilhetes.Db, new ContaConsulta(_bancoCarteira.Db), new PriceBookOddsPort(book),
+            _bancoBilhetes.Db, new ContaConsulta(_bancoCarteira.Db), new PriceBookOddsPort(book, new AjusteOddsFixo()),
             new RiskEvaluator(Options.Create(new ParametrosRisco())), carteira, _relogio);
         var liquidacao = new LiquidacaoService(_bancoBilhetes.Db, carteira);
         var fechamento = new FechamentoService(_bancoCarteira.Db, new BilheteConsulta(_bancoBilhetes.Db));

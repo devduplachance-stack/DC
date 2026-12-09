@@ -18,7 +18,7 @@ public sealed class IngestaoTests : IAsyncLifetime
     {
         var relogio = new RelogioFixo(Agora);
         _book = new PriceBook(relogio);
-        _porta = new PriceBookOddsPort(_book);
+        _porta = new PriceBookOddsPort(_book, new AjusteOddsFixo());
         _atualizador = new AtualizadorPrecos(new FeedSimulado(relogio), _book, relogio);
     }
 

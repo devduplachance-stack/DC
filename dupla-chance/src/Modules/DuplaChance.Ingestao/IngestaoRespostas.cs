@@ -18,6 +18,8 @@ namespace DuplaChance.Ingestao;
 /// <param name="Cidade">fixture.venue.city.</param>
 /// <param name="Arbitro">Nome do arbitro (fixture.referee, parte antes da virgula).</param>
 /// <param name="ArbitroPais">Nacionalidade do arbitro (fixture.referee, parte depois da virgula; ex.: "BRA").</param>
+/// <param name="Esporte">"futebol", "basquete" ou "futebol-americano" (ver Esportes). Basquete e futebol americano
+/// nao tem empate: o mercado principal e o "vencedor", de 2 selecoes.</param>
 public sealed record PrecosJogoResposta(
     string Jogo,
     string Mandante,
@@ -34,7 +36,8 @@ public sealed record PrecosJogoResposta(
     string? Estadio = null,
     string? Cidade = null,
     string? Arbitro = null,
-    string? ArbitroPais = null);
+    string? ArbitroPais = null,
+    string Esporte = Esportes.Futebol);
 
 public sealed record PrecosMercadoResposta(
     string Mercado,

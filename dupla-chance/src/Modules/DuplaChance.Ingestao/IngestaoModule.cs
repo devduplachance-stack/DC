@@ -28,7 +28,9 @@ public sealed class IngestaoModule : IModule
     {
         services.TryAddSingleton(TimeProvider.System);
         services.AddSingleton<PriceBook>();
-        services.AddSingleton<IOddsIngestionPort, PriceBookOddsPort>();
+        // IAjusteOddsPort (fator global do admin) vem do BackOffice: sem ele a API nao sobe, de proposito.
+        services.AddSingleton<PriceBookOddsPort>();
+        services.AddSingleton<IOddsIngestionPort>(sp => sp.GetRequiredService<PriceBookOddsPort>());
 
         services.AddSingleton<FeedSimulado>();
         RegistrarFonte(services, config);
@@ -154,7 +156,8 @@ public sealed class IngestaoModule : IModule
 
         // Publico (vitrine do site): visitante ve jogos e odds sem login. So leitura do book; apostar,
         // saldo e conta continuam exigindo token.
-        endpoints.MapGet("/api/ingestao/precos", Ok<List<PrecosJogoResposta>> (PriceBook book) =>
+        // Odd servida = odd ofertada (PriceBookOddsPort.Ofertar, com o fator global), a mesma que a aceitacao confere.
+        endpoints.MapGet("/api/ingestao/precos", Ok<List<PrecosJogoResposta>> (PriceBook book, PriceBookOddsPort odds) =>
             TypedResults.Ok(book.Listar().Select(j => new PrecosJogoResposta(
                 j.Jogo.Id.Value,
                 j.Jogo.Mandante,
@@ -165,12 +168,12 @@ public sealed class IngestaoModule : IModule
                     m.Mercado.Id.Value,
                     m.Mercado.Nome,
                     m.Aberto,
-                    m.Selecoes.Select(s => new PrecosSelecaoResposta(
-                        s.Selecao.Id.Value,
-                        s.Selecao.Rotulo,
-                        s.Preco?.Odd,
-                        s.Preco?.Estado.ToString(),
-                        s.Preco?.Version)).ToList())).ToList(),
+                    m.Selecoes.Select(s =>
+                    {
+                        var p = odds.Ofertar(s.Preco);
+                        return new PrecosSelecaoResposta(
+                            s.Selecao.Id.Value, s.Selecao.Rotulo, p?.Odd, p?.Estado.ToString(), p?.Version);
+                    }).ToList())).ToList(),
                 j.Jogo.Liga,
                 j.Jogo.Pais,
                 j.Jogo.Rodada,
@@ -180,7 +183,8 @@ public sealed class IngestaoModule : IModule
                 j.Jogo.Estadio,
                 j.Jogo.Cidade,
                 j.Jogo.Arbitro,
-                j.Jogo.ArbitroPais)).ToList()))
+                j.Jogo.ArbitroPais,
+                Esportes.DoJogo(j.Jogo))).ToList()))
             .AllowAnonymous()
             .WithTags("Ingestao");
 

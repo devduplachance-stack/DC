@@ -90,8 +90,11 @@ public sealed class TheOddsApiTests
         jogo.Status.Should().Be(FixtureStatus.Scheduled);
         jogo.MandanteLogoUrl.Should().Be("/api/escudos/flamengo");
         jogo.VisitanteLogoUrl.Should().Be("/api/escudos/sao-paulo");
-        jogo.Liga.Should().BeNull();
-        jogo.LigaLogoUrl.Should().BeNull();
+        // O Brasileirao agora esta no mapa (24 competicoes): liga, pais e badge vem dele.
+        jogo.Liga.Should().Be("Brasileirão Série A");
+        jogo.Pais.Should().Be("Brasil");
+        jogo.LigaLogoUrl.Should().Be("/api/escudos/liga/brasileirao-serie-a");
+        jogo.Rodada.Should().BeNull();
         jogo.Estadio.Should().BeNull();
         jogo.Arbitro.Should().BeNull();
     }
@@ -103,6 +106,13 @@ public sealed class TheOddsApiTests
     [InlineData("soccer_uefa_champs_league", "Champions League", null, "/api/escudos/liga/champions-league")]
     [InlineData("soccer_uefa_europa_league", "Liga Europa", null, "/api/escudos/liga/liga-europa")]
     [InlineData("soccer_france_ligue_one", "Ligue 1", "França", "/api/escudos/liga/ligue-1")]
+    [InlineData("soccer_brazil_campeonato", "Brasileirão Série A", "Brasil", "/api/escudos/liga/brasileirao-serie-a")]
+    [InlineData("soccer_brazil_copa_brasil", "Copa do Brasil", "Brasil", "/api/escudos/liga/copa-do-brasil")]
+    [InlineData("soccer_efl_champ", "Championship", "Inglaterra", "/api/escudos/liga/championship")]
+    [InlineData("soccer_germany_bundesliga", "Bundesliga", null, "/api/escudos/liga/bundesliga")]
+    [InlineData("soccer_conmebol_copa_libertadores", "Copa Libertadores", null, "/api/escudos/liga/copa-libertadores")]
+    [InlineData("basketball_nba", "NBA", null, "/api/escudos/liga/nba")]
+    [InlineData("americanfootball_nfl", "NFL", null, "/api/escudos/liga/nfl")]
     public void Sport_do_mapa_preenche_liga_pais_e_badge(string sport, string liga, string? pais, string logo)
     {
         var evento = Eventos()[0] with { SportKey = sport };
@@ -117,7 +127,7 @@ public sealed class TheOddsApiTests
     [Fact]
     public void Sport_fora_do_mapa_fica_sem_liga()
     {
-        var jogo = TheOddsApiMapeador.MapearJogo(Eventos()[0] with { SportKey = "soccer_brazil_campeonato" }, "x");
+        var jogo = TheOddsApiMapeador.MapearJogo(Eventos()[0] with { SportKey = "soccer_japan_j_league" }, "x");
 
         jogo.Liga.Should().BeNull();
         jogo.Pais.Should().BeNull();
@@ -127,7 +137,8 @@ public sealed class TheOddsApiTests
     [Fact]
     public void Mapa_de_ligas_tem_slugs_validos_e_unicos()
     {
-        LigasTheOddsApi.Todas.Should().HaveCount(6);
+        LigasTheOddsApi.Todas.Should().HaveCount(24);
+        LigasTheOddsApi.Todas.Select(l => l.SportKey).Should().OnlyHaveUniqueItems();
         LigasTheOddsApi.Todas.Select(l => l.Slug).Should().OnlyHaveUniqueItems().And.OnlyContain(s => SlugEscudo.Valida(s));
         LigasTheOddsApi.Todas.Should().OnlyContain(l => l.IdTheSportsDb != null);
     }

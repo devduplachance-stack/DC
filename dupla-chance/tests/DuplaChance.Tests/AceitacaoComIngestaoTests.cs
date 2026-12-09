@@ -19,6 +19,8 @@ public sealed class AceitacaoComIngestaoTests : IAsyncLifetime, IDisposable
     // Relogio do app no teste: comeca "agora" (jogos do feed simulado no futuro) e pode andar.
     private readonly RelogioFixo _relogio = new(DateTimeOffset.UtcNow);
     private readonly PriceBook _book;
+    private readonly AjusteOddsFixo _ajuste = new();
+    private readonly PriceBookOddsPort _odds;
     private readonly AtualizadorPrecos _atualizador;
     private readonly WalletService _carteira;
     private readonly BetAcceptanceService _aceitacao;
@@ -29,10 +31,11 @@ public sealed class AceitacaoComIngestaoTests : IAsyncLifetime, IDisposable
         _book = new PriceBook(_relogio);
         _atualizador = new AtualizadorPrecos(new FeedSimulado(_relogio), _book, _relogio);
         _carteira = new WalletService(_bancoCarteira.Db);
+        _odds = new PriceBookOddsPort(_book, _ajuste);
         _aceitacao = new BetAcceptanceService(
             _bancoBilhetes.Db,
             new ContaConsulta(_bancoCarteira.Db),
-            new PriceBookOddsPort(_book),
+            _odds,
             new RiskEvaluator(Options.Create(new ParametrosRisco())),
             _carteira,
             _relogio);
@@ -184,5 +187,57 @@ public sealed class AceitacaoComIngestaoTests : IAsyncLifetime, IDisposable
         // O preco segue no book, mas sai Suspended (o front desabilita a odd).
         _book.ObterPreco(new SelectionId("fla-cor:1x2:casa"))!.Estado.Should().Be(PriceState.Suspended);
         _book.MercadoAberto(new MarketId("fla-cor:1x2")).Should().BeFalse();
+    }
+
+    // ---------- fator global de odds (admin): display e aceite saem do mesmo ponto ----------
+
+    /// <summary>Odd que o site mostra: o mesmo caminho de GET /api/ingestao/precos.</summary>
+    private decimal OddServida(string selecao)
+        => _book.Listar().SelectMany(j => j.Mercados).SelectMany(m => m.Selecoes)
+            .Where(s => s.Selecao.Id.Value == selecao).Select(s => _odds.Ofertar(s.Preco)!.Odd).Single();
+
+    [Fact]
+    public void Com_fator_positivo_a_odd_servida_e_a_aceita_sao_a_mesma_e_a_base_vira_odd_mudou()
+    {
+        _ajuste.Fator = 10m;
+
+        OddServida("fla-cor:1x2:casa").Should().Be(2.04m); // 1.85 x 1.10 = 2.035 -> 2.04
+
+        _aceitacao.Apostar(Aposta(100m, "req-base", ("fla-cor", "fla-cor:1x2", "fla-cor:1x2:casa", 1.85m)))
+            .Motivo.Should().Be("odd mudou");
+
+        var r = _aceitacao.Apostar(Aposta(100m, "req-1", ("fla-cor", "fla-cor:1x2", "fla-cor:1x2:casa", 2.04m)));
+        r.Status.Should().Be(PlacementStatus.Aceita);
+        r.OddTotal.Should().Be(2.04m);
+        r.RetornoPossivel.Should().Be(new Money(204m));
+        _bancoBilhetes.Db.Bilhetes.Include(b => b.Selecoes).Single().Selecoes.Single().Odd.Should().Be(2.04m);
+    }
+
+    [Fact]
+    public void Com_fator_negativo_a_multipla_usa_o_produto_das_odds_ajustadas()
+    {
+        _ajuste.Fator = -10m;
+        var casa = OddServida("fla-cor:1x2:casa");          // 1.85 x 0.90 = 1.665 -> 1.66 (par)
+        var sim = OddServida("pal-sao:ambas_marcam:sim");  // 2.00 x 0.90 = 1.80
+        casa.Should().Be(1.66m);
+        sim.Should().Be(1.80m);
+
+        var r = _aceitacao.Apostar(Aposta(100m, "req-1",
+            ("fla-cor", "fla-cor:1x2", "fla-cor:1x2:casa", casa),
+            ("pal-sao", "pal-sao:ambas_marcam", "pal-sao:ambas_marcam:sim", sim)));
+
+        r.Status.Should().Be(PlacementStatus.Aceita);
+        r.OddTotal.Should().Be(1.66m * 1.80m);
+    }
+
+    [Fact]
+    public void Mudar_o_fator_depois_de_o_cliente_ver_a_odd_recusa_com_odd_mudou()
+    {
+        var vista = OddServida("fla-cor:1x2:casa");
+        _ajuste.Fator = 5m;
+
+        _aceitacao.Apostar(Aposta(100m, "req-1", ("fla-cor", "fla-cor:1x2", "fla-cor:1x2:casa", vista)))
+            .Motivo.Should().Be("odd mudou");
+        Saldo().Should().Be(500m);
     }
 }

@@ -71,3 +71,14 @@ public interface IBetAcceptanceService
 {
     PlacementResult Apostar(BetSlipInput aposta);
 }
+
+/// <summary>
+/// Ajuste global das odds oferecidas (fator percentual do admin), implementado pelo BackOffice e
+/// aplicado pela Ingestao no ultimo passo da precificacao: a odd que o site mostra e a que a aceitacao
+/// confere saem do mesmo ponto. (Acrescimo: nenhum contrato acima mudou.)
+/// </summary>
+public interface IAjusteOddsPort
+{
+    /// <summary>Odd oferecida a partir da odd base do book.</summary>
+    decimal Ajustar(decimal oddBase);
+}

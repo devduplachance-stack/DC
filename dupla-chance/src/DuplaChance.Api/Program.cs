@@ -112,7 +112,7 @@ if (!string.IsNullOrWhiteSpace(redis)) health.AddRedis(redis, name: "redis");
 
 var app = builder.Build();
 
-// Postgres: aplica as migracoes dos 4 contextos antes de qualquer IHostedService subir. Sempre em
+// Postgres: aplica as migracoes dos contextos dos modulos antes de qualquer IHostedService subir. Sempre em
 // Development; fora de dev, so com APLICAR_MIGRACOES=true (ver MigracoesDev).
 DuplaChance.Api.MigracoesDev.Aplicar(app);
 

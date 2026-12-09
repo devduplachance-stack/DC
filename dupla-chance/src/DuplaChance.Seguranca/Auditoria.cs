@@ -17,6 +17,8 @@ public enum AcaoAuditoria
     PendenciaQuitada = 6,
     /// <summary>2FA desligado: pelo proprio usuario (senha + codigo) ou resetado por um Admin.</summary>
     DoisFatoresDesativado = 7,
+    /// <summary>Admin alterou o fator global das odds. Sem cliente; detalhes "anterior" e "novo" (em %).</summary>
+    FatorOddsAlterado = 8,
 }
 
 /// <summary>

@@ -15,8 +15,13 @@ public sealed record LoteTheOddsApi(LoteOdds Lote, IReadOnlySet<MarketId> Deriva
 /// DTO da The Odds API v4 -> dominio da casa (Fixture, Market, Selection, Price). Funcoes puras: sem
 /// HTTP, sem banco, sem relogio (o "agora" vem de fora). Ids seguem o feed simulado
 /// ({jogo}:{mercado}:{selecao}) com o jogo "oa-{eventId}", para o front e o book tratarem as fontes igual.
-/// Mercados: h2h -> "1x2"; Dupla chance derivada do h2h; totals -> um "total_gols_{linha}" por linha,
-/// nas N linhas mais proximas de 2.5 (TheOddsApi:LinhasTotais), em ordem crescente de linha. Ambas marcam: nao produzido por esta fonte.
+/// Mercados por esporte (prefixo do sport_key, ver <see cref="Esportes"/>):
+/// - futebol: h2h -> "1x2" (Casa/Empate/Fora); Dupla chance derivada do h2h; totals -> um
+///   "total_gols_{linha}" por linha, nas N mais proximas de 2.5 (TheOddsApi:LinhasTotais);
+/// - basquete e futebol americano (sem empate): h2h -> "vencedor" (so Casa/Fora, sem Dupla chance);
+///   totals -> "total_pontos_{linha}", nas N mais proximas da linha principal (a mais equilibrada);
+/// - todos: spreads (so se "spreads" estiver em TheOddsApi:Markets) -> "handicap_{linha do mandante}".
+/// Linhas sempre em ordem crescente. Ambas marcam: nao produzido por esta fonte.
 /// A odd do feed e REFERENCIA: quem decide o que a casa aceita continua sendo o RiskEvaluator.
 /// </summary>
 public static class TheOddsApiMapeador
@@ -25,6 +30,7 @@ public static class TheOddsApiMapeador
     public const string PrefixoCompeticao = "the-odds-api:";
     public const string MercadoH2h = "h2h";
     public const string MercadoTotals = "totals";
+    public const string MercadoSpreads = "spreads";
     public const string Empate = "Draw";
     public const string Mais = "Over";
     public const string Menos = "Under";
@@ -114,6 +120,7 @@ public static class TheOddsApiMapeador
     {
         if (casa.Markets is null) return;
         string m = jogo.Mandante, v = jogo.Visitante;
+        var semEmpate = Esportes.SemEmpate(Esportes.DoJogo(jogo));
 
         OaMercado? Mercado(string chave)
             => casa.Markets.FirstOrDefault(x => string.Equals(x.Key, chave, StringComparison.OrdinalIgnoreCase));
@@ -131,8 +138,20 @@ public static class TheOddsApiMapeador
             return mercadoId;
         }
 
-        // h2h -> Resultado final e, com os 3 precos da mesma casa, Dupla chance derivada.
-        if (Mercado(MercadoH2h) is { } h2h
+        // Sem empate (basquete, futebol americano): h2h de 2 vias -> Vencedor (Casa/Fora), sem Dupla
+        // chance. Se a casa mandar um "Draw" mesmo assim, o mercado fica de fora: nao da para saber o que
+        // ela paga no empate (na duvida, indisponivel).
+        if (semEmpate)
+        {
+            if (Mercado(MercadoH2h) is { } h2hDuasVias && !TemOutcome(h2hDuasVias, Empate)
+                && Preco(h2hDuasVias, m) is { } pCasa && Preco(h2hDuasVias, v) is { } pFora)
+            {
+                var asOf = h2hDuasVias.LastUpdate ?? casa.LastUpdate ?? agora;
+                Adicionar("vencedor", "Vencedor", asOf, ("casa", m, pCasa), ("fora", v, pFora));
+            }
+        }
+        // Futebol: h2h -> Resultado final e, com os 3 precos da mesma casa, Dupla chance derivada.
+        else if (Mercado(MercadoH2h) is { } h2h
             && Preco(h2h, m) is { } p1 && Preco(h2h, Empate) is { } pX && Preco(h2h, v) is { } p2)
         {
             var asOf = h2h.LastUpdate ?? casa.LastUpdate ?? agora;
@@ -144,19 +163,69 @@ public static class TheOddsApiMapeador
                 ("1x", $"{m} ou empate", dc1X), ("12", $"{m} ou {v}", dc12), ("x2", $"Empate ou {v}", dcX2)));
         }
 
-        // totals -> um Total de gols por linha (point): as N mais proximas de 2.5 com Over e Under
-        // validos, em ordem crescente (1.5, 2.5, 3.5). Mesma resposta da API: nenhum credito a mais.
+        // totals -> um Total por linha (point), com Over e Under validos, em ordem crescente. Futebol:
+        // as N mais proximas de 2.5 (1.5, 2.5, 3.5). Pontos: as N mais proximas da linha principal (a
+        // mais equilibrada; ex.: 219.5, 220.5, 221.5). Mesma resposta da API: nenhum credito a mais.
         if (Mercado(MercadoTotals) is { } totals)
         {
             var asOf = totals.LastUpdate ?? casa.LastUpdate ?? agora;
-            foreach (var (linha, mais, menos) in LinhasMaisProximas(totals, linhasTotais))
+            var (tipo, nome) = semEmpate ? ("total_pontos", "Total de pontos") : ("total_gols", "Total de gols");
+            var alvo = semEmpate ? (decimal?)null : LinhaAlvoTotalGols;
+            foreach (var (linha, mais, menos) in LinhasMaisProximas(totals, linhasTotais, alvo))
             {
-                var l = linha.ToString("0.0#", CultureInfo.InvariantCulture);
-                Adicionar($"total_gols_{l}", $"Total de gols {l}", asOf,
+                var l = Linha(linha);
+                Adicionar($"{tipo}_{l}", $"{nome} {l}", asOf,
                     ("mais", $"Mais de {l}", mais), ("menos", $"Menos de {l}", menos));
             }
         }
+
+        // spreads -> Handicap (so vem se "spreads" estiver em TheOddsApi:Markets: +1 credito por sport).
+        // Um mercado por par (mandante p, visitante -p), nas N linhas mais equilibradas, por linha do mandante.
+        if (Mercado(MercadoSpreads) is { } spreads)
+        {
+            var asOf = spreads.LastUpdate ?? casa.LastUpdate ?? agora;
+            foreach (var (linha, pCasa, pFora) in LinhasHandicap(spreads, m, v, linhasTotais))
+            {
+                string lm = LinhaComSinal(linha), lv = LinhaComSinal(-linha);
+                Adicionar($"handicap_{lm}", $"Handicap ({m} {lm})", asOf,
+                    ("casa", $"{m} {lm}", pCasa), ("fora", $"{v} {lv}", pFora));
+            }
+        }
     }
+
+    /// <summary>Linha invariante: 2.5 -> "2.5", 220 -> "220.0", 0.25 -> "0.25".</summary>
+    private static string Linha(decimal linha) => linha.ToString("0.0#", CultureInfo.InvariantCulture);
+
+    /// <summary>Linha de handicap com sinal: -1.5 -> "-1.5", 1.5 -> "+1.5", 0 -> "0.0".</summary>
+    private static string LinhaComSinal(decimal linha) => linha > 0 ? $"+{Linha(linha)}" : Linha(linha);
+
+    /// <summary>
+    /// Pares de handicap completos (mandante com linha p e visitante com -p, os dois com odd valida):
+    /// os `quantidade` mais equilibrados (menor diferenca de odd; empate: menor |p|), em ordem crescente
+    /// da linha do mandante. quantidade &lt; 1 vale 1.
+    /// </summary>
+    public static IReadOnlyList<(decimal Linha, decimal Casa, decimal Fora)> LinhasHandicap(
+        OaMercado spreads, string mandante, string visitante, int quantidade)
+    {
+        if (spreads.Outcomes is null) return [];
+        bool De(OaOutcome o, string time) => string.Equals(o.Name?.Trim(), time.Trim(), StringComparison.OrdinalIgnoreCase);
+        var fora = spreads.Outcomes.Where(o => De(o, visitante) && o.Point is not null && o.Price > 1m).ToList();
+        return spreads.Outcomes
+            .Where(o => De(o, mandante) && o.Point is not null && o.Price > 1m)
+            .Select(c => (Linha: c.Point!.Value, Casa: c.Price,
+                Fora: fora.FirstOrDefault(f => f.Point == -c.Point)?.Price))
+            .Where(x => x.Fora is not null)
+            .DistinctBy(x => x.Linha)
+            .OrderBy(x => Math.Abs(x.Casa - x.Fora!.Value))
+            .ThenBy(x => Math.Abs(x.Linha))
+            .Take(Math.Max(1, quantidade))
+            .OrderBy(x => x.Linha)
+            .Select(x => (x.Linha, x.Casa, x.Fora!.Value))
+            .ToList();
+    }
+
+    private static bool TemOutcome(OaMercado mercado, string nome)
+        => (mercado.Outcomes ?? []).Any(x => string.Equals(x.Name?.Trim(), nome, StringComparison.OrdinalIgnoreCase));
 
     /// <summary>
     /// Dupla chance a partir do 1X2 da MESMA casa: p = 1/price (com a margem dela);
@@ -170,19 +239,29 @@ public static class TheOddsApiMapeador
     }
 
     /// <summary>
-    /// Entre as linhas com Over E Under validos, as `quantidade` mais proximas de 2.5 (empate de
+    /// Entre as linhas com Over E Under validos, as `quantidade` mais proximas do alvo (empate de
     /// distancia: a menor primeiro), devolvidas em ORDEM CRESCENTE de linha. quantidade &lt; 1 vale 1.
+    /// Alvo: 2.5 (gols) por padrao; null = a linha principal, a mais equilibrada (menor diferenca entre
+    /// Over e Under; empate: a menor), para esportes de pontos (NBA ~220, NFL ~45).
     /// Vazio se nenhuma linha estiver completa.
     /// </summary>
-    public static IReadOnlyList<(decimal Linha, decimal Mais, decimal Menos)> LinhasMaisProximas(OaMercado totals, int quantidade)
+    public static IReadOnlyList<(decimal Linha, decimal Mais, decimal Menos)> LinhasMaisProximas(
+        OaMercado totals, int quantidade, decimal? alvo = LinhaAlvoTotalGols)
     {
         if (totals.Outcomes is null) return [];
-        return totals.Outcomes
+        var completas = totals.Outcomes
             .Where(o => o.Point is not null)
             .GroupBy(o => o.Point!.Value)
             .Select(g => (Linha: g.Key, Mais: PrecoDe(g, Mais), Menos: PrecoDe(g, Menos)))
             .Where(x => x.Mais is not null && x.Menos is not null)
-            .OrderBy(x => Math.Abs(x.Linha - LinhaAlvoTotalGols))
+            .ToList();
+        if (completas.Count == 0) return [];
+        var centro = alvo ?? completas
+            .OrderBy(x => Math.Abs(x.Mais!.Value - x.Menos!.Value))
+            .ThenBy(x => x.Linha)
+            .First().Linha;
+        return completas
+            .OrderBy(x => Math.Abs(x.Linha - centro))
             .ThenBy(x => x.Linha)
             .Take(Math.Max(1, quantidade))
             .OrderBy(x => x.Linha)
