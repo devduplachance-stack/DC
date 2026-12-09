@@ -11,6 +11,10 @@ namespace DuplaChance.Ingestao.Escudos;
 public static partial class SlugEscudo
 {
     public const string PrefixoUrl = "/api/escudos/";
+    public const string PrefixoUrlLiga = "/api/escudos/liga/";
+
+    /// <summary>Namespace das ligas no cache (escudo_cache.chave = "liga:{slug}"): nao colide com time.</summary>
+    public const string PrefixoChaveLiga = "liga:";
     public const int TamanhoMaximo = 80;
 
     // Tabela propria em vez de string.Normalize(FormD): o projeto roda com InvariantGlobalization, e
@@ -56,6 +60,12 @@ public static partial class SlugEscudo
         var slug = Slug(nomeTime);
         return slug.Length == 0 ? null : PrefixoUrl + slug;
     }
+
+    /// <summary>URL relativa do badge da liga (servida pela propria API); null sem slug valido.</summary>
+    public static string? UrlLiga(string? slugLiga) => Valida(slugLiga) ? PrefixoUrlLiga + slugLiga : null;
+
+    /// <summary>Chave do cache para o badge da liga.</summary>
+    public static string ChaveLiga(string slugLiga) => PrefixoChaveLiga + slugLiga;
 
     /// <summary>Chave no formato de slug (o que Slug produziria)? Barra tudo o mais antes de tocar cache/origem.</summary>
     public static bool Valida(string? chave)

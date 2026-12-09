@@ -30,8 +30,9 @@ public sealed class TheSportsDbOpcoes
     /// <summary>
     /// Hosts de onde a imagem pode ser baixada. A URL vem dos dados do TheSportsDB (editados pela
     /// comunidade): sem esta lista, um strBadge malicioso faria a API buscar enderecos internos (SSRF).
+    /// upload.wikimedia.org: badges fixos de liga (LigaTheOddsApi.BadgeUrlOverride).
     /// </summary>
-    public string[] HostsImagem { get; set; } = ["r2.thesportsdb.com", "www.thesportsdb.com"];
+    public string[] HostsImagem { get; set; } = ["r2.thesportsdb.com", "www.thesportsdb.com", "upload.wikimedia.org"];
 
     /// <summary>Teto do download do escudo; maior que isso e descartado (null).</summary>
     public int TamanhoMaximoBytes { get; set; } = 1_000_000;
@@ -39,13 +40,20 @@ public sealed class TheSportsDbOpcoes
 
 /// <summary>
 /// Origem padrao dos escudos: TheSportsDB v1. Acha o time (searchteams.php?t=nome, ou
-/// lookupteam.php?id= pelo override), pega strBadge (ou strLogo) e baixa os bytes. Nao guarda nada:
+/// lookupteam.php?id= pelo override) ou a liga (lookupleague.php?id=, ou pelo nome em all_leagues.php),
+/// pega strBadge (ou strLogo) e baixa os bytes. Nao guarda nada:
 /// o cache e do CacheEscudos. Singleton; HttpClient do IHttpClientFactory a cada chamada.
 /// Log sem query nem caminho com a chave (a chave vai no path da URL da v1).
 /// </summary>
-public sealed class TheSportsDbFonteEscudo : IFonteEscudo
+public sealed class TheSportsDbFonteEscudo : IFonteEscudo, IFonteEscudoLiga
 {
     public const string NomeHttpClient = "escudos";
+
+    /// <summary>
+    /// User-Agent generico do HttpClient de escudos: o Wikimedia responde 403 a pedido sem UA (o .NET
+    /// nao manda nenhum por padrao). Sem dado do usuario nem do ambiente.
+    /// </summary>
+    public const string UserAgent = "DuplaChance-Escudos/1.0";
 
     private static readonly JsonSerializerOptions Json = new() { PropertyNameCaseInsensitive = true };
 
@@ -90,6 +98,49 @@ public sealed class TheSportsDbFonteEscudo : IFonteEscudo
             return null;
         }
         return await BaixarAsync(url, slug, ct);
+    }
+
+    public async Task<EscudoResolvido?> ResolverLigaAsync(LigaParaEscudo liga, CancellationToken ct)
+    {
+        var nomeLiga = liga.Nome;
+        var chave = SlugEscudo.ChaveLiga(SlugEscudo.Slug(nomeLiga));
+
+        // URL fixa: direto ao download (mesma allowlist, teto e tipo), sem lookup.
+        if (Limpo(liga.BadgeUrlOverride) is { } fixa)
+            return await BaixarAsync(fixa, chave, ct);
+
+        var id = Limpo(liga.IdTheSportsDb);
+        if (id is null)
+        {
+            // Sem id fixo: acha o idLeague pelo nome (a lista nao traz o badge; o lookup traz).
+            var todas = await GetJsonAsync<RespostaLigas>("all_leagues.php", ct);
+            id = EscolherLiga(todas?.Leagues, nomeLiga)?.IdLeague;
+            if (id is null)
+            {
+                _log.LogInformation("Escudo: TheSportsDB nao achou a liga {Chave} pelo nome", chave);
+                return null;
+            }
+        }
+
+        var r = await GetJsonAsync<RespostaLigas>($"lookupleague.php?id={Uri.EscapeDataString(id)}", ct);
+        var achada = r?.Leagues?.FirstOrDefault(l => l.IdLeague == id);
+        var url = Limpo(achada?.StrBadge) ?? Limpo(achada?.StrLogo);
+        if (url is null)
+        {
+            _log.LogInformation("Escudo: TheSportsDB nao tem badge para {Chave}", chave);
+            return null;
+        }
+        return await BaixarAsync(url, chave, ct);
+    }
+
+    /// <summary>Liga de futebol cujo nome (ou um dos nomes alternativos) bate com o nosso pelo slug.</summary>
+    public static LigaTsdb? EscolherLiga(IReadOnlyList<LigaTsdb>? ligas, string nomeLiga)
+    {
+        var slug = SlugEscudo.Slug(nomeLiga);
+        return (ligas ?? [])
+            .Where(l => string.Equals(l.StrSport, "Soccer", StringComparison.OrdinalIgnoreCase))
+            .FirstOrDefault(l => SlugEscudo.Slug(l.StrLeague ?? "") == slug
+                                 || (l.StrLeagueAlternate ?? "").Split(',').Any(a => SlugEscudo.Slug(a) == slug));
     }
 
     /// <summary>
@@ -189,6 +240,16 @@ public sealed class TheSportsDbFonteEscudo : IFonteEscudo
     private static string? Limpo(string? s) => string.IsNullOrWhiteSpace(s) ? null : s.Trim();
 
     internal sealed record RespostaTimes([property: JsonPropertyName("teams")] IReadOnlyList<TimeTsdb>? Teams);
+
+    internal sealed record RespostaLigas([property: JsonPropertyName("leagues")] IReadOnlyList<LigaTsdb>? Leagues);
+
+    public sealed record LigaTsdb(
+        [property: JsonPropertyName("idLeague")] string? IdLeague,
+        [property: JsonPropertyName("strLeague")] string? StrLeague,
+        [property: JsonPropertyName("strLeagueAlternate")] string? StrLeagueAlternate,
+        [property: JsonPropertyName("strSport")] string? StrSport,
+        [property: JsonPropertyName("strBadge")] string? StrBadge,
+        [property: JsonPropertyName("strLogo")] string? StrLogo);
 
     public sealed record TimeTsdb(
         [property: JsonPropertyName("idTeam")] string? IdTeam,

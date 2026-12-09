@@ -1,5 +1,6 @@
 using DuplaChance.Ingestao.ApiFootball;
 using DuplaChance.Ingestao.Escudos;
+using DuplaChance.Ingestao.TheOddsApi;
 using DuplaChance.Seguranca;
 using DuplaChance.Shared.Contracts;
 using DuplaChance.Shared.Modules;
@@ -55,9 +56,15 @@ public sealed class IngestaoModule : IModule
         services.Configure<EscudosOpcoes>(config.GetSection(EscudosOpcoes.Secao));
         services.Configure<TheSportsDbOpcoes>(config.GetSection(TheSportsDbOpcoes.Secao));
         services.AddHttpClient(TheSportsDbFonteEscudo.NomeHttpClient, (sp, http) =>
-            http.Timeout = TimeSpan.FromSeconds(Math.Max(1, sp.GetRequiredService<IOptions<TheSportsDbOpcoes>>().Value.TimeoutSegundos)));
+        {
+            http.Timeout = TimeSpan.FromSeconds(Math.Max(1, sp.GetRequiredService<IOptions<TheSportsDbOpcoes>>().Value.TimeoutSegundos));
+            http.DefaultRequestHeaders.UserAgent.ParseAdd(TheSportsDbFonteEscudo.UserAgent);
+        });
         services.AddSingleton<TheSportsDbFonteEscudo>();
         services.AddSingleton<IFonteEscudo>(sp => sp.GetRequiredService<TheSportsDbFonteEscudo>());
+        services.AddSingleton<IFonteEscudoLiga>(sp => sp.GetRequiredService<TheSportsDbFonteEscudo>());
+        // Gate dos badges de liga: o mapa da The Odds API (vale com qualquer Feed:Fonte; slug fora dele = 404).
+        services.AddSingleton<ICatalogoLigas, CatalogoLigasTheOddsApi>();
         services.AddSingleton<TravasEscudo>();
         services.AddSingleton<ICatalogoTimes>(sp => new CatalogoTimesDoBook(
             sp.GetRequiredService<PriceBook>(), sp.GetRequiredService<TheSportsDbFonteEscudo>().Overrides.Keys));
@@ -66,9 +73,10 @@ public sealed class IngestaoModule : IModule
 
     public const string FonteSimulado = "simulado";
     public const string FonteApiFootball = "apifootball";
+    public const string FonteTheOddsApi = "theoddsapi";
 
     /// <summary>
-    /// Feed:Fonte = simulado (padrao) | apifootball. Com apifootball: cliente HTTP, fonte real com
+    /// Feed:Fonte = simulado (padrao) | apifootball | theoddsapi. Com uma fonte real: cliente HTTP, fonte real com
     /// fallback para o simulado e o job periodico (o unico que chama o provedor depois do seed).
     /// Sem chave, a fonte real nem chama a API: cai no simulado com log.
     /// </summary>
@@ -87,22 +95,40 @@ public sealed class IngestaoModule : IModule
                     http.Timeout = TimeSpan.FromSeconds(Math.Max(1, sp.GetRequiredService<IOptions<ApiFootballOpcoes>>().Value.TimeoutSegundos)));
                 services.AddSingleton<ApiFootballClient>();
                 services.AddSingleton<ApiFootballFeedSource>();
-                services.AddSingleton<IOddsFeedSource>(sp => new FonteOddsComFallback(
-                    sp.GetRequiredService<ApiFootballFeedSource>(),
-                    sp.GetRequiredService<FeedSimulado>(),
-                    config.GetValue("Feed:FallbackSimulado", true),
-                    sp.GetRequiredService<ILogger<FonteOddsComFallback>>()));
-                services.AddHostedService(sp => new AtualizacaoPeriodicaPrecos(
-                    sp.GetRequiredService<AtualizadorPrecos>(),
-                    config.GetValue("Feed:IntervaloAtualizacao", AtualizacaoPeriodicaPrecos.Padrao),
-                    sp.GetRequiredService<TimeProvider>(),
-                    sp.GetRequiredService<ILogger<AtualizacaoPeriodicaPrecos>>()));
+                RegistrarFonteReal<ApiFootballFeedSource>(services, config);
+                return;
+
+            case FonteTheOddsApi:
+                services.Configure<TheOddsApiOpcoes>(config.GetSection(TheOddsApiOpcoes.Secao));
+                services.AddHttpClient(TheOddsApiClient.NomeHttpClient, (sp, http) =>
+                        http.Timeout = TimeSpan.FromSeconds(Math.Max(1, sp.GetRequiredService<IOptions<TheOddsApiOpcoes>>().Value.TimeoutSegundos)))
+                    // A chave vai na query (apiKey): sem os loggers do IHttpClientFactory, que logam a URL inteira.
+                    .RemoveAllLoggers();
+                services.AddSingleton<TheOddsApiClient>();
+                services.AddSingleton<TheOddsApiFeedSource>();
+                RegistrarFonteReal<TheOddsApiFeedSource>(services, config);
                 return;
 
             default:
                 throw new InvalidOperationException(
-                    $"Feed:Fonte '{config["Feed:Fonte"]}' invalida. Use '{FonteSimulado}' ou '{FonteApiFootball}'.");
+                    $"Feed:Fonte '{config["Feed:Fonte"]}' invalida. Use '{FonteSimulado}', '{FonteApiFootball}' ou '{FonteTheOddsApi}'.");
         }
+    }
+
+    /// <summary>Fonte real embrulhada no fallback para o simulado (Feed:FallbackSimulado) + o job periodico.</summary>
+    private static void RegistrarFonteReal<TFonte>(IServiceCollection services, IConfiguration config)
+        where TFonte : class, IOddsFeedSource
+    {
+        services.AddSingleton<IOddsFeedSource>(sp => new FonteOddsComFallback(
+            sp.GetRequiredService<TFonte>(),
+            sp.GetRequiredService<FeedSimulado>(),
+            config.GetValue("Feed:FallbackSimulado", true),
+            sp.GetRequiredService<ILogger<FonteOddsComFallback>>()));
+        services.AddHostedService(sp => new AtualizacaoPeriodicaPrecos(
+            sp.GetRequiredService<AtualizadorPrecos>(),
+            config.GetValue("Feed:IntervaloAtualizacao", AtualizacaoPeriodicaPrecos.Padrao),
+            sp.GetRequiredService<TimeProvider>(),
+            sp.GetRequiredService<ILogger<AtualizacaoPeriodicaPrecos>>()));
     }
 
     public void MapearEndpoints(IEndpointRouteBuilder endpoints)
@@ -110,8 +136,9 @@ public sealed class IngestaoModule : IModule
         endpoints.MapGet("/api/ingestao/status", (PriceBook book, AtualizadorPrecos atualizador, IServiceProvider sp) =>
         {
             var (jogos, mercados, precos) = book.Contagem();
-            // So com Feed:Fonte=apifootball; a cota vem dos headers da ultima chamada (nao chama a API).
+            // So com a fonte respectiva ativa; a cota vem dos headers da ultima chamada (nao chama a API).
             var cota = sp.GetService<ApiFootballClient>()?.CotaAtual;
+            var cotaTheOddsApi = sp.GetService<TheOddsApiClient>()?.CotaAtual;
             return Results.Ok(new
             {
                 modulo = "Ingestao",
@@ -121,6 +148,7 @@ public sealed class IngestaoModule : IModule
                 precos,
                 ultimaAtualizacao = book.UltimaAtualizacao,
                 cotaApiFootball = cota,
+                cotaTheOddsApi,
             });
         }).WithTags("Ingestao");
 
@@ -156,27 +184,24 @@ public sealed class IngestaoModule : IModule
             .AllowAnonymous()
             .WithTags("Ingestao");
 
+        // Badge de liga: mesma esteira (cache "liga:{slug}" -> TheSportsDB). So as ligas do mapa; resto 404.
+        // Rota literal "liga/" vence o {chave} de time; um time nunca gera chave com barra.
+        endpoints.MapGet("/api/escudos/liga/{slug}", async (
+            string slug, CacheEscudos cache, IOptions<EscudosOpcoes> opcoes, HttpContext http, CancellationToken ct) =>
+            ServirEscudo(await cache.ObterLigaAsync(slug, ct), opcoes.Value, http))
+            .AllowAnonymous()
+            .ExcludeFromDescription();
+
         // Publico (o <img> do site nao manda token). So times do book/override; resto 404 sem tocar a origem.
         endpoints.MapGet("/api/escudos/{chave}", async (
             string chave, CacheEscudos cache, IOptions<EscudosOpcoes> opcoes, HttpContext http, CancellationToken ct) =>
-        {
-            var escudo = await cache.ObterAsync(chave, ct);
-            if (escudo is null)
-            {
-                // Curto: se a origem estava fora, o navegador tenta de novo em alguns minutos.
-                http.Response.Headers.CacheControl = "public, max-age=300";
-                return Results.NotFound();
-            }
-            http.Response.Headers.CacheControl = $"public, max-age={opcoes.Value.MaxAgeSegundos}";
-            // Com ETag, o If-None-Match do navegador recebe 304 sem corpo.
-            return Results.File(escudo.Bytes, escudo.ContentType, entityTag: EntityTagHeaderValue.Parse(escudo.ETag));
-        })
+            ServirEscudo(await cache.ObterAsync(chave, ct), opcoes.Value, http))
             .AllowAnonymous()
             .ExcludeFromDescription(); // imagem, nao JSON: fora do OpenAPI/schema.d.ts
 
         // So em Development (gestao): refazer a carga de precos a mao. Em producao quem atualiza e o JOB
-        // (AtualizacaoPeriodicaPrecos, com Feed:Fonte=apifootball); nao ha endpoint. Cada chamada aqui
-        // com a fonte real gasta cota do API-Football.
+        // (AtualizacaoPeriodicaPrecos, com Feed:Fonte=apifootball|theoddsapi); nao ha endpoint. Cada chamada
+        // aqui com a fonte real gasta cota do provedor.
         var ambiente = endpoints.ServiceProvider.GetRequiredService<IHostEnvironment>();
         if (ambiente.IsDevelopment())
         {
@@ -185,5 +210,18 @@ public sealed class IngestaoModule : IModule
                 .RequireAuthorization(new AuthorizeAttribute { Roles = Perfis.Gestao })
                 .WithTags("Ingestao");
         }
+    }
+
+    private static IResult ServirEscudo(EscudoServido? escudo, EscudosOpcoes opcoes, HttpContext http)
+    {
+        if (escudo is null)
+        {
+            // Curto: se a origem estava fora, o navegador tenta de novo em alguns minutos.
+            http.Response.Headers.CacheControl = "public, max-age=300";
+            return Results.NotFound();
+        }
+        http.Response.Headers.CacheControl = $"public, max-age={opcoes.MaxAgeSegundos}";
+        // Com ETag, o If-None-Match do navegador recebe 304 sem corpo.
+        return Results.File(escudo.Bytes, escudo.ContentType, entityTag: EntityTagHeaderValue.Parse(escudo.ETag));
     }
 }

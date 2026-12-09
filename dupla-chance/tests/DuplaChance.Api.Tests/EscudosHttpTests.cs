@@ -16,9 +16,15 @@ public sealed class EscudosHttpTests
 {
     private static readonly byte[] Png = [0x89, 0x50, 0x4E, 0x47, 9, 9, 9];
 
-    private sealed class OrigemFalsa : IFonteEscudo
+    private sealed class OrigemFalsa : IFonteEscudo, IFonteEscudoLiga
     {
         public readonly List<string> Pedidos = new();
+
+        public Task<EscudoResolvido?> ResolverLigaAsync(LigaParaEscudo liga, CancellationToken ct)
+        {
+            lock (Pedidos) Pedidos.Add("liga:" + liga.Nome);
+            return Task.FromResult<EscudoResolvido?>(new EscudoResolvido(Png, "image/png"));
+        }
 
         public Task<EscudoResolvido?> ResolverAsync(string nomeTime, string? liga, CancellationToken ct)
         {
@@ -32,6 +38,8 @@ public sealed class EscudosHttpTests
         {
             s.RemoveAll<IFonteEscudo>();
             s.AddSingleton<IFonteEscudo>(origem);
+            s.RemoveAll<IFonteEscudoLiga>();
+            s.AddSingleton<IFonteEscudoLiga>(origem);
         }));
 
     [Fact]
@@ -81,6 +89,33 @@ public sealed class EscudosHttpTests
     [InlineData("/api/escudos/Flamengo")]
     [InlineData("/api/escudos/fla.png")]
     public async Task Chave_fora_do_book_ou_invalida_e_404_sem_chamar_a_origem(string url)
+    {
+        var origem = new OrigemFalsa();
+        using var api = Api(origem);
+
+        (await api.CreateClient().GetAsync(url)).StatusCode.Should().Be(HttpStatusCode.NotFound);
+
+        origem.Pedidos.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task Badge_de_liga_do_mapa_sai_sem_login_pela_rota_de_liga()
+    {
+        var origem = new OrigemFalsa();
+        using var api = Api(origem);
+
+        var r = await api.CreateClient().GetAsync("/api/escudos/liga/ligue-1");
+
+        r.StatusCode.Should().Be(HttpStatusCode.OK);
+        r.Content.Headers.ContentType!.MediaType.Should().Be("image/png");
+        r.Headers.CacheControl!.MaxAge.Should().Be(TimeSpan.FromDays(7));
+        origem.Pedidos.Should().Equal("liga:Ligue 1");
+    }
+
+    [Theory]
+    [InlineData("/api/escudos/liga/liga-inventada")]
+    [InlineData("/api/escudos/liga/Ligue-1")]
+    public async Task Liga_fora_do_mapa_e_404_sem_chamar_a_origem(string url)
     {
         var origem = new OrigemFalsa();
         using var api = Api(origem);

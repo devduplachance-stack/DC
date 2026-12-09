@@ -3,7 +3,7 @@ using Microsoft.Extensions.Logging;
 namespace DuplaChance.Ingestao;
 
 /// <summary>
-/// Fonte ativa com Feed:Fonte=apifootball. Tenta o API-Football; se nao der (sem chave, cota baixa,
+/// Fonte ativa com Feed:Fonte=apifootball|theoddsapi. Tenta a fonte real; se nao der (sem chave, cota baixa,
 /// HTTP/JSON com erro, timeout), nunca derruba a API:
 /// - se a fonte real ainda nao entregou nada neste processo: cai no FeedSimulado (log de aviso) —
 ///   desligavel com Feed:FallbackSimulado=false;

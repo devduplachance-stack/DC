@@ -1,10 +1,13 @@
 using System.Net;
 using DuplaChance.Ingestao;
 using DuplaChance.Ingestao.Escudos;
+using DuplaChance.Ingestao.TheOddsApi;
 using FluentAssertions;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Xunit;
@@ -193,17 +196,25 @@ public sealed class EscudosTests : IDisposable
 
     // ---------- cache ----------
 
-    private sealed class OrigemFalsa : IFonteEscudo
+    private sealed class OrigemFalsa : IFonteEscudo, IFonteEscudoLiga
     {
         public int Chamadas;
         public Func<string, EscudoResolvido?> Resposta = _ => new EscudoResolvido(Png, "image/png");
         public TimeSpan Atraso = TimeSpan.Zero;
+        public readonly List<LigaParaEscudo> PedidosLiga = new();
 
         public async Task<EscudoResolvido?> ResolverAsync(string nomeTime, string? liga, CancellationToken ct)
         {
             Interlocked.Increment(ref Chamadas);
             if (Atraso > TimeSpan.Zero) await Task.Delay(Atraso, ct);
             return Resposta(nomeTime);
+        }
+
+        public Task<EscudoResolvido?> ResolverLigaAsync(LigaParaEscudo liga, CancellationToken ct)
+        {
+            Interlocked.Increment(ref Chamadas);
+            lock (PedidosLiga) PedidosLiga.Add(liga);
+            return Task.FromResult(Resposta(liga.Nome));
         }
     }
 
@@ -215,9 +226,9 @@ public sealed class EscudosTests : IDisposable
 
     private static readonly TravasEscudo Travas = new();
 
-    private CacheEscudos Cache(IFonteEscudo origem, EscudosDbContext? db = null, ICatalogoTimes? catalogo = null)
+    private CacheEscudos Cache(OrigemFalsa origem, EscudosDbContext? db = null, ICatalogoTimes? catalogo = null)
         => new(db ?? NovoDb(), origem, catalogo ?? new CatalogoFixo("Flamengo", "São Paulo", "Time Inventado FC"),
-            Travas, _relogio, Options.Create(new EscudosOpcoes { TtlNegativoHoras = 24 }), NullLogger<CacheEscudos>.Instance);
+            origem, new CatalogoLigasTheOddsApi(), Travas, _relogio, Options.Create(new EscudosOpcoes { TtlNegativoHoras = 24 }), NullLogger<CacheEscudos>.Instance);
 
     [Fact]
     public async Task Miss_busca_na_origem_grava_e_o_proximo_acesso_vem_do_cache()
@@ -320,6 +331,168 @@ public sealed class EscudosTests : IDisposable
         catalogo.Buscar("manchester-city").Should().Be(("Manchester City", "Premier League"));
         catalogo.Buscar("time-so-no-override").Should().Be(("time-so-no-override", (string?)null));
         catalogo.Buscar("palmeiras-b").Should().BeNull();
+    }
+
+    // ---------- ligas ----------
+
+    private const string LookupPremier = """
+    { "leagues": [ { "idLeague": "4328", "strLeague": "English Premier League", "strSport": "Soccer",
+      "strBadge": "https://r2.thesportsdb.com/images/media/league/badge/gasy9d1737743125.png", "strLogo": "" } ] }
+    """;
+
+    [Fact]
+    public void Url_e_chave_de_liga_tem_namespace_proprio()
+    {
+        SlugEscudo.UrlLiga("premier-league").Should().Be("/api/escudos/liga/premier-league");
+        SlugEscudo.UrlLiga(null).Should().BeNull();
+        SlugEscudo.UrlLiga("../x").Should().BeNull();
+        SlugEscudo.ChaveLiga("premier-league").Should().Be("liga:premier-league");
+    }
+
+    [Fact]
+    public async Task Liga_do_mapa_vai_a_origem_pelo_id_grava_com_namespace_e_depois_vem_do_cache()
+    {
+        var origem = new OrigemFalsa();
+
+        var primeiro = await Cache(origem).ObterLigaAsync("premier-league", default);
+        var segundo = await Cache(origem).ObterLigaAsync("premier-league", default);
+
+        primeiro!.Bytes.Should().Equal(Png);
+        segundo!.ETag.Should().Be(primeiro.ETag);
+        origem.PedidosLiga.Should().Equal(new LigaParaEscudo("Premier League", "4328"));
+        using var db = NovoDb();
+        db.Escudos.Single().Chave.Should().Be("liga:premier-league");
+    }
+
+    [Fact]
+    public async Task Liga_e_time_com_o_mesmo_slug_nao_colidem()
+    {
+        var origem = new OrigemFalsa { Resposta = n => new EscudoResolvido(n == "LaLiga" ? [1, 1] : [2, 2], "image/png") };
+
+        var liga = await Cache(origem).ObterLigaAsync("laliga", default);
+        var time = await Cache(origem, catalogo: new CatalogoFixo("LALIGA")).ObterAsync("laliga", default);
+
+        liga!.Bytes.Should().Equal(1, 1);
+        time!.Bytes.Should().Equal(2, 2);
+        using var db = NovoDb();
+        db.Escudos.Select(e => e.Chave).Should().BeEquivalentTo("laliga", "liga:laliga");
+    }
+
+    [Theory]
+    [InlineData("brasileirao")]
+    [InlineData("Premier-League")]
+    [InlineData("liga:premier-league")]
+    public async Task Liga_fora_do_mapa_ou_invalida_e_null_sem_tocar_origem_nem_banco(string slug)
+    {
+        var origem = new OrigemFalsa();
+
+        (await Cache(origem).ObterLigaAsync(slug, default)).Should().BeNull();
+
+        origem.Chamadas.Should().Be(0);
+        using var db = NovoDb();
+        db.Escudos.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task Origem_de_liga_com_id_usa_o_lookupleague_e_baixa_o_strBadge()
+    {
+        var http = new HttpFalso()
+            .Json("/api/v1/json/123/lookupleague.php", LookupPremier)
+            .Imagem("/images/media/league/badge/gasy9d1737743125.png", Png);
+
+        var badge = await Fonte(http).ResolverLigaAsync(new("Premier League", "4328"), default);
+
+        badge!.Bytes.Should().Equal(Png);
+        http.Pedidos[0].Should().EndWith("/lookupleague.php?id=4328");
+        http.Pedidos.Should().NotContain(p => p.Contains("all_leagues"));
+    }
+
+    [Fact]
+    public async Task Origem_de_liga_sem_id_acha_pelo_nome_alternativo_e_depois_faz_o_lookup()
+    {
+        var http = new HttpFalso()
+            .Json("/api/v1/json/123/all_leagues.php", """
+                { "leagues": [
+                  { "idLeague": "1", "strLeague": "Premier League", "strSport": "Basketball" },
+                  { "idLeague": "4328", "strLeague": "English Premier League", "strSport": "Soccer", "strLeagueAlternate": "Premier League, EPL" } ] }
+                """)
+            .Json("/api/v1/json/123/lookupleague.php", LookupPremier)
+            .Imagem("/images/media/league/badge/gasy9d1737743125.png", Png);
+
+        (await Fonte(http).ResolverLigaAsync(new("Premier League", null), default))!.Bytes.Should().Equal(Png);
+        http.Pedidos[1].Should().EndWith("/lookupleague.php?id=4328");
+    }
+
+    [Fact]
+    public async Task Badge_de_liga_fora_da_allowlist_de_hosts_e_null()
+    {
+        var http = new HttpFalso()
+            .Json("/api/v1/json/123/lookupleague.php", LookupPremier.Replace("r2.thesportsdb.com", "169.254.169.254"));
+
+        (await Fonte(http).ResolverLigaAsync(new("Premier League", "4328"), default)).Should().BeNull();
+        http.Pedidos.Should().HaveCount(1); // nem tentou baixar
+    }
+
+    [Fact]
+    public async Task Badge_com_override_baixa_direto_a_url_fixa_sem_lookup()
+    {
+        var http = new HttpFalso()
+            .Imagem("/images/media/league/badge/facv1u1742998896.png", Png);
+        var champions = new CatalogoLigasTheOddsApi().Buscar("champions-league")!;
+
+        var badge = await Fonte(http).ResolverLigaAsync(champions, default);
+
+        badge!.Bytes.Should().Equal(Png);
+        http.Pedidos.Should().Equal(LigasTheOddsApi.BadgeChampions); // so o download: nada de lookupleague
+    }
+
+    [Fact]
+    public async Task Override_fora_da_allowlist_e_null_sem_baixar()
+    {
+        var http = new HttpFalso();
+
+        var badge = await Fonte(http).ResolverLigaAsync(new("X", "1", "https://169.254.169.254/badge.png"), default);
+
+        badge.Should().BeNull();
+        http.Pedidos.Should().BeEmpty();
+    }
+
+    [Fact]
+    public void Champions_e_Liga_Europa_tem_override_e_o_host_esta_na_allowlist()
+    {
+        var hosts = new TheSportsDbOpcoes().HostsImagem;
+        hosts.Should().Contain("upload.wikimedia.org");
+        foreach (var slug in new[] { "champions-league", "liga-europa" })
+        {
+            var url = new Uri(LigasTheOddsApi.PorSlug(slug)!.BadgeUrlOverride!);
+            url.Scheme.Should().Be("https");
+            hosts.Should().Contain(url.Host);
+        }
+        LigasTheOddsApi.PorSlug("premier-league")!.BadgeUrlOverride.Should().BeNull();
+    }
+
+    [Fact]
+    public void HttpClient_de_escudos_manda_User_Agent_generico()
+    {
+        var services = new ServiceCollection();
+        services.AddLogging();
+        new IngestaoModule().RegistrarServicos(services, new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?> { ["Banco:EmMemoria"] = "true" }).Build());
+        using var sp = services.BuildServiceProvider();
+
+        var http = sp.GetRequiredService<IHttpClientFactory>().CreateClient(TheSportsDbFonteEscudo.NomeHttpClient);
+
+        // O Wikimedia responde 403 sem User-Agent.
+        http.DefaultRequestHeaders.UserAgent.ToString().Should().Be(TheSportsDbFonteEscudo.UserAgent);
+    }
+
+    [Fact]
+    public async Task Liga_sem_badge_na_origem_e_null()
+    {
+        var http = new HttpFalso().Json("/api/v1/json/123/lookupleague.php",
+            """{ "leagues": [ { "idLeague": "4328", "strLeague": "x", "strSport": "Soccer", "strBadge": null, "strLogo": "" } ] }""");
+
+        (await Fonte(http).ResolverLigaAsync(new("Premier League", "4328"), default)).Should().BeNull();
     }
 
     /// <summary>HTTP falso por caminho; grava a URL de cada pedido.</summary>

@@ -6,7 +6,7 @@ namespace DuplaChance.Ingestao.Escudos;
 /// </summary>
 public sealed class EscudoArmazenado
 {
-    /// <summary>Slug do time (ver SlugEscudo).</summary>
+    /// <summary>Slug do time, ou "liga:{slug}" para badge de liga (ver SlugEscudo).</summary>
     public string Chave { get; set; } = "";
     public string? ContentType { get; set; }
     public byte[]? Bytes { get; set; }
