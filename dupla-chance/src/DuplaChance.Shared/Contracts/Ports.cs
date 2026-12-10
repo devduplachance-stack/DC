@@ -81,4 +81,7 @@ public interface IAjusteOddsPort
 {
     /// <summary>Odd oferecida a partir da odd base do book.</summary>
     decimal Ajustar(decimal oddBase);
+
+    /// <summary>O fator mudou: toda odd ofertada mudou (a Ingestao reemite os precos em tempo real).</summary>
+    event Action? Alterado;
 }

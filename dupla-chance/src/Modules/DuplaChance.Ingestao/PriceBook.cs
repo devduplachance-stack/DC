@@ -10,6 +10,26 @@ public sealed record LoteOdds(
     IReadOnlyList<Price> Precos);
 
 public sealed record SelecaoNoBook(Selection Selecao, Price? Preco);
+
+/// <summary>Preco de uma selecao mudou (odd base do book, estado ou versao). Preco null = saiu do book.</summary>
+public sealed record MudancaSelecao(SelectionId Selecao, MarketId Mercado, FixtureId Jogo, Price? Preco);
+
+/// <summary>Mercado abriu ou fechou (estado do feed, jogo encerrado/adiado ou inicio alcancado).</summary>
+public sealed record MudancaMercado(MarketId Mercado, FixtureId Jogo, bool Aberto);
+
+/// <summary>
+/// Delta de uma operacao no book. CatalogoMudou: entrou ou saiu jogo, mercado ou selecao (quem mostra
+/// o book precisa recarregar a lista; o delta so cobre o que ja existia). Reemissao: todos os precos
+/// de novo, sem mudanca no book (o fator global de odds mudou e a odd ofertada de todos mudou).
+/// </summary>
+public sealed record MudancasBook(
+    IReadOnlyList<MudancaMercado> Mercados,
+    IReadOnlyList<MudancaSelecao> Selecoes,
+    bool CatalogoMudou,
+    bool Reemissao = false)
+{
+    public bool Vazia => Mercados.Count == 0 && Selecoes.Count == 0 && !CatalogoMudou;
+}
 public sealed record MercadoNoBook(Market Mercado, bool Aberto, IReadOnlyList<SelecaoNoBook> Selecoes);
 public sealed record JogoNoBook(Fixture Jogo, IReadOnlyList<MercadoNoBook> Mercados);
 
@@ -36,7 +56,18 @@ public sealed class PriceBook
     private readonly Dictionary<MarketId, int> _ordemMercados = new();
     private readonly Dictionary<SelectionId, int> _ordemSelecoes = new();
 
+    // Estado de aberto/fechado ja publicado de cada mercado: base do delta de mercado (inclusive o
+    // fechamento pelo relogio, que nao passa por Atualizar; ver VerificarRelogio).
+    private readonly Dictionary<MarketId, bool> _abertosPublicados = new();
+
     public PriceBook(TimeProvider relogio) => _relogio = relogio;
+
+    /// <summary>
+    /// Disparado a cada mudanca (Atualizar, Substituir, VerificarRelogio, ReemitirPrecos) com o delta.
+    /// Chamado DENTRO da trava do book, para os deltas sairem na mesma ordem das mudancas: o assinante
+    /// tem de ser rapido e nao pode chamar o book de volta (o barramento so enfileira).
+    /// </summary>
+    public event Action<MudancasBook>? Mudou;
 
     public DateTimeOffset? UltimaAtualizacao { get; private set; }
 
@@ -81,30 +112,38 @@ public sealed class PriceBook
     {
         lock (_trava)
         {
-            foreach (var j in lote.Jogos) _jogos[j.Id] = j;
-            foreach (var m in lote.Mercados)
-            {
-                _mercados[m.Id] = m;
-                _ordemMercados.TryAdd(m.Id, _ordemMercados.Count);
-            }
-            foreach (var s in lote.Selecoes)
-            {
-                _selecoes[s.Id] = s;
-                _ordemSelecoes.TryAdd(s.Id, _ordemSelecoes.Count);
-            }
-
-            var aplicados = 0;
-            foreach (var p in lote.Precos)
-            {
-                if (_precos.TryGetValue(p.SelectionId, out var atual) && p.Version < atual.Version)
-                    continue;
-                _precos[p.SelectionId] = p;
-                aplicados++;
-            }
-
-            UltimaAtualizacao = agora;
+            var antes = FotoSemTrava();
+            var aplicados = AplicarSemTrava(lote, agora);
+            PublicarSemTrava(antes);
             return aplicados;
         }
+    }
+
+    private int AplicarSemTrava(LoteOdds lote, DateTimeOffset agora)
+    {
+        foreach (var j in lote.Jogos) _jogos[j.Id] = j;
+        foreach (var m in lote.Mercados)
+        {
+            _mercados[m.Id] = m;
+            _ordemMercados.TryAdd(m.Id, _ordemMercados.Count);
+        }
+        foreach (var s in lote.Selecoes)
+        {
+            _selecoes[s.Id] = s;
+            _ordemSelecoes.TryAdd(s.Id, _ordemSelecoes.Count);
+        }
+
+        var aplicados = 0;
+        foreach (var p in lote.Precos)
+        {
+            if (_precos.TryGetValue(p.SelectionId, out var atual) && p.Version < atual.Version)
+                continue;
+            _precos[p.SelectionId] = p;
+            aplicados++;
+        }
+
+        UltimaAtualizacao = agora;
+        return aplicados;
     }
 
     /// <summary>
@@ -115,14 +154,89 @@ public sealed class PriceBook
     {
         lock (_trava)
         {
+            var antes = FotoSemTrava();
             _jogos.Clear();
             _mercados.Clear();
             _selecoes.Clear();
             _precos.Clear();
             _ordemMercados.Clear();
             _ordemSelecoes.Clear();
-            return Atualizar(lote, agora);
+            var aplicados = AplicarSemTrava(lote, agora);
+            PublicarSemTrava(antes);
+            return aplicados;
         }
+    }
+
+    /// <summary>
+    /// Publica os mercados que abriram ou fecharam so pelo relogio (inicio do jogo alcancado), sem lote
+    /// novo. Chamado periodicamente (VigiaRelogioPrecos); sem mudanca, nao publica nada.
+    /// </summary>
+    public void VerificarRelogio()
+    {
+        lock (_trava)
+            PublicarSemTrava(FotoSemTrava());
+    }
+
+    /// <summary>Publica todos os precos de novo (Reemissao), sem mudar o book: o fator global de odds mudou.</summary>
+    public void ReemitirPrecos()
+    {
+        lock (_trava)
+        {
+            var selecoes = _precos.Values
+                .Select(p => Mudanca(p.SelectionId, p))
+                .OfType<MudancaSelecao>()
+                .ToList();
+            if (selecoes.Count > 0)
+                Mudou?.Invoke(new MudancasBook([], selecoes, CatalogoMudou: false, Reemissao: true));
+        }
+    }
+
+    /// <summary>Precos e catalogo antes da operacao (o aberto/fechado anterior e o _abertosPublicados).</summary>
+    private sealed record Foto(
+        Dictionary<SelectionId, Price> Precos, HashSet<SelectionId> Selecoes, HashSet<MarketId> Mercados, HashSet<FixtureId> Jogos);
+
+    private Foto FotoSemTrava() => new(
+        new Dictionary<SelectionId, Price>(_precos), [.. _selecoes.Keys], [.. _mercados.Keys], [.. _jogos.Keys]);
+
+    private MudancaSelecao? Mudanca(SelectionId id, Price? preco)
+        => _selecoes.TryGetValue(id, out var s) && _mercados.TryGetValue(s.MarketId, out var m)
+            ? new MudancaSelecao(id, m.Id, m.FixtureId, preco)
+            : null;
+
+    /// <summary>Compara com a foto e com o aberto ja publicado; dispara Mudou se algo mudou.</summary>
+    private void PublicarSemTrava(Foto antes)
+    {
+        var mercados = new List<MudancaMercado>();
+        foreach (var id in _abertosPublicados.Keys.Union(_mercados.Keys).ToList())
+        {
+            var agoraAberto = MercadoAbertoSemTrava(id);
+            var eraAberto = _abertosPublicados.GetValueOrDefault(id);
+            if (agoraAberto != eraAberto && _mercados.TryGetValue(id, out var m))
+                mercados.Add(new MudancaMercado(id, m.FixtureId, agoraAberto));
+            if (_mercados.ContainsKey(id)) _abertosPublicados[id] = agoraAberto;
+            else _abertosPublicados.Remove(id);
+        }
+
+        // So selecoes que continuam no catalogo: as que sairam vao pelo CatalogoMudou (recarregar).
+        var selecoes = new List<MudancaSelecao>();
+        foreach (var (id, preco) in _precos)
+        {
+            if (antes.Precos.TryGetValue(id, out var anterior)
+                && anterior.Odd == preco.Odd && anterior.Estado == preco.Estado && anterior.Version == preco.Version)
+                continue;
+            if (antes.Selecoes.Contains(id) && Mudanca(id, preco) is { } mudanca)
+                selecoes.Add(mudanca);
+        }
+        foreach (var id in antes.Precos.Keys.Where(id => !_precos.ContainsKey(id) && _selecoes.ContainsKey(id)))
+            if (Mudanca(id, null) is { } removido) selecoes.Add(removido);
+
+        var catalogoMudou = !antes.Selecoes.SetEquals(_selecoes.Keys)
+            || !antes.Mercados.SetEquals(_mercados.Keys)
+            || !antes.Jogos.SetEquals(_jogos.Keys);
+
+        var delta = new MudancasBook(mercados, selecoes, catalogoMudou);
+        if (!delta.Vazia)
+            Mudou?.Invoke(delta);
     }
 
     /// <summary>

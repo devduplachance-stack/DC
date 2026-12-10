@@ -3,6 +3,7 @@ using DuplaChance.Ingestao.Escudos;
 using DuplaChance.Ingestao.TheOddsApi;
 using DuplaChance.Seguranca;
 using DuplaChance.Shared.Contracts;
+using DuplaChance.Shared.Domain;
 using DuplaChance.Shared.Modules;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Builder;
@@ -36,6 +37,10 @@ public sealed class IngestaoModule : IModule
         RegistrarFonte(services, config);
 
         services.AddSingleton<AtualizadorPrecos>();
+        // Tempo real (SSE): o vigia sobe antes do seed e cria o barramento, que assina o book.
+        services.Configure<TempoRealOpcoes>(config.GetSection(TempoRealOpcoes.Secao));
+        services.AddSingleton<BarramentoPrecos>();
+        services.AddHostedService<VigiaRelogioPrecos>();
         services.AddHostedService<SeedInicialPrecos>();
 
         RegistrarEscudos(services, config);
@@ -188,6 +193,12 @@ public sealed class IngestaoModule : IModule
             .AllowAnonymous()
             .WithTags("Ingestao");
 
+        // Tempo real (publico, como o precos): um evento SSE por mudanca de odd/estado/mercado. O fetch de
+        // /api/ingestao/precos continua sendo a carga inicial e o fallback. Fora do OpenAPI (nao e JSON).
+        endpoints.MapGet("/api/ingestao/precos/stream", StreamPrecos.Servir)
+            .AllowAnonymous()
+            .ExcludeFromDescription();
+
         // Badge de liga: mesma esteira (cache "liga:{slug}" -> TheSportsDB). So as ligas do mapa; resto 404.
         // Rota literal "liga/" vence o {chave} de time; um time nunca gera chave com barra.
         endpoints.MapGet("/api/escudos/liga/{slug}", async (
@@ -213,6 +224,39 @@ public sealed class IngestaoModule : IModule
                 => Results.Ok(await atualizador.AtualizarPrecosAsync(ct)))
                 .RequireAuthorization(new AuthorizeAttribute { Roles = Perfis.Gestao })
                 .WithTags("Ingestao");
+
+            // So em Development: simula uma mudanca no book (odd de uma selecao e/ou mercado suspenso/aberto),
+            // para ver o SSE funcionando com o feed simulado, que e estatico. Entra como um lote comum (versao
+            // + 1), entao vale para display e aceite; a proxima carga do feed reabre o mercado.
+            endpoints.MapPost("/api/ingestao/simular", Results<Ok, NotFound, BadRequest<string>> (
+                SimularMudancaRequest req, PriceBook book, TimeProvider relogio) =>
+            {
+                if (req.Odd is null && req.MercadoAberto is null)
+                    return TypedResults.BadRequest("informe odd e/ou mercadoAberto");
+                if (req.Odd is <= 1m)
+                    return TypedResults.BadRequest("odd deve ser maior que 1");
+
+                var mercado = book.Listar().SelectMany(j => j.Mercados).FirstOrDefault(m =>
+                    m.Mercado.Id.Value == req.Mercado || m.Selecoes.Any(x => x.Selecao.Id.Value == req.Selecao));
+                if (mercado is null)
+                    return TypedResults.NotFound();
+
+                var agora = relogio.GetUtcNow();
+                var mercados = new List<Market>();
+                var precos = new List<Price>();
+                if (req.MercadoAberto is { } aberto)
+                    mercados.Add(mercado.Mercado with { Estado = aberto ? PriceState.Open : PriceState.Suspended });
+                if (req.Odd is { } odd)
+                {
+                    if (mercado.Selecoes.FirstOrDefault(x => x.Selecao.Id.Value == req.Selecao) is not { } sel)
+                        return TypedResults.BadRequest("odd exige a selecao");
+                    precos.Add(new Price(sel.Selecao.Id, odd, PriceState.Open, (sel.Preco?.Version ?? 0) + 1, agora));
+                }
+                book.Atualizar(new LoteOdds([], mercados, [], precos), agora);
+                return TypedResults.Ok();
+            })
+                .RequireAuthorization(new AuthorizeAttribute { Roles = Perfis.Gestao })
+                .WithTags("Ingestao");
         }
     }
 
@@ -229,3 +273,6 @@ public sealed class IngestaoModule : IModule
         return Results.File(escudo.Bytes, escudo.ContentType, entityTag: EntityTagHeaderValue.Parse(escudo.ETag));
     }
 }
+
+/// <summary>Dev: Selecao + Odd muda o preco; Mercado (ou a selecao dele) + MercadoAberto suspende/reabre.</summary>
+public sealed record SimularMudancaRequest(string? Selecao, string? Mercado, decimal? Odd, bool? MercadoAberto);

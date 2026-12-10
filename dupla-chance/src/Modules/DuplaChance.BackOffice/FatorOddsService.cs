@@ -41,10 +41,21 @@ public sealed class FatorOddsVigente : IAjusteOddsPort
 
     public decimal Ajustar(decimal oddBase) => FatorOdds.Aplicar(oddBase, Fator);
 
+    /// <inheritdoc />
+    public event Action? Alterado;
+
+    /// <summary>Novo fator vigente; dispara Alterado (fora da trava) so se o valor mudou.</summary>
     internal void Definir(decimal fator)
     {
+        bool mudou;
         lock (_trava)
+        {
+            // Ainda nao carregado: ninguem viu odd ofertada com o valor antigo, nada a reemitir.
+            mudou = _fator is { } antes && antes != fator;
             _fator = fator;
+        }
+        if (mudou)
+            Alterado?.Invoke();
     }
 
     private decimal Carregar()
