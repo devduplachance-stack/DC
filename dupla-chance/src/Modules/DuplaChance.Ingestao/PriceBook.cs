@@ -60,6 +60,11 @@ public sealed class PriceBook
     // fechamento pelo relogio, que nao passa por Atualizar; ver VerificarRelogio).
     private readonly Dictionary<MarketId, bool> _abertosPublicados = new();
 
+    // Jogos encerrados e tirados do book (RemoverJogo): um lote posterior do feed (ex.: a atualizacao
+    // periodica do simulado, que manda todos os jogos de novo) nao os traz de volta como agendados. Sem
+    // isso, uma aposta nova no mesmo id seria liquidada pelo resultado ja gravado do jogo antigo.
+    private readonly HashSet<FixtureId> _encerrados = new();
+
     public PriceBook(TimeProvider relogio) => _relogio = relogio;
 
     /// <summary>
@@ -93,11 +98,18 @@ public sealed class PriceBook
         {
             if (!_selecoes.TryGetValue(selecao, out var s) || !_mercados.TryGetValue(s.MarketId, out var m))
                 return null;
-            return new SelectionLink(s.Id, m.Id, m.FixtureId, _jogos.GetValueOrDefault(m.FixtureId)?.Inicio);
+            var jogo = _jogos.GetValueOrDefault(m.FixtureId);
+            // Nomes vao junto: o bilhete congela no aceite o que o cliente viu (nao depende do book depois).
+            return new SelectionLink(s.Id, m.Id, m.FixtureId, jogo?.Inicio, AoVivo: EmJogoAoVivo(m, jogo),
+                Mandante: jogo?.Mandante, Visitante: jogo?.Visitante, Competicao: jogo?.Liga ?? jogo?.CompetitionId,
+                NomeMercado: m.Nome, RotuloSelecao: s.Rotulo);
         }
     }
 
-    /// <summary>Aberto = o mercado esta no book, esta Open e o jogo ainda nao comecou nem foi encerrado.</summary>
+    /// <summary>
+    /// Aberto = o mercado esta no book, esta Open e: pre-jogo, o jogo ainda nao comecou nem foi encerrado;
+    /// ao vivo (Market.AoVivo), o jogo esta Live.
+    /// </summary>
     public bool MercadoAberto(MarketId mercado)
     {
         lock (_trava)
@@ -121,14 +133,26 @@ public sealed class PriceBook
 
     private int AplicarSemTrava(LoteOdds lote, DateTimeOffset agora)
     {
-        foreach (var j in lote.Jogos) _jogos[j.Id] = j;
+        HashSet<MarketId>? mercadosIgnorados = null;
+        HashSet<SelectionId>? selecoesIgnoradas = null;
+        if (_encerrados.Count > 0)
+        {
+            mercadosIgnorados = lote.Mercados.Where(m => _encerrados.Contains(m.FixtureId)).Select(m => m.Id).ToHashSet();
+            selecoesIgnoradas = lote.Selecoes.Where(x => mercadosIgnorados.Contains(x.MarketId)).Select(x => x.Id).ToHashSet();
+        }
+
+        foreach (var j in lote.Jogos)
+            if (!_encerrados.Contains(j.Id))
+                _jogos[j.Id] = j;
         foreach (var m in lote.Mercados)
         {
+            if (mercadosIgnorados?.Contains(m.Id) == true) continue;
             _mercados[m.Id] = m;
             _ordemMercados.TryAdd(m.Id, _ordemMercados.Count);
         }
         foreach (var s in lote.Selecoes)
         {
+            if (selecoesIgnoradas?.Contains(s.Id) == true) continue;
             _selecoes[s.Id] = s;
             _ordemSelecoes.TryAdd(s.Id, _ordemSelecoes.Count);
         }
@@ -136,6 +160,8 @@ public sealed class PriceBook
         var aplicados = 0;
         foreach (var p in lote.Precos)
         {
+            if (selecoesIgnoradas?.Contains(p.SelectionId) == true)
+                continue;
             if (_precos.TryGetValue(p.SelectionId, out var atual) && p.Version < atual.Version)
                 continue;
             _precos[p.SelectionId] = p;
@@ -168,6 +194,38 @@ public sealed class PriceBook
     }
 
     /// <summary>
+    /// Tira um jogo do book (com mercados, selecoes e precos): jogo encerrado nao fica crescendo a lista
+    /// nem o payload do /precos. Publica CatalogoMudou (quem mostra o book recarrega). Devolve se existia.
+    /// O jogo fica marcado como encerrado: lotes seguintes do feed com ele sao ignorados.
+    /// </summary>
+    public bool RemoverJogo(FixtureId jogo)
+    {
+        lock (_trava)
+        {
+            _encerrados.Add(jogo);
+            if (!_jogos.ContainsKey(jogo))
+                return false;
+            var antes = FotoSemTrava();
+            var mercados = _mercados.Values.Where(m => m.FixtureId == jogo).Select(m => m.Id).ToHashSet();
+            var selecoes = _selecoes.Values.Where(x => mercados.Contains(x.MarketId)).Select(x => x.Id).ToList();
+            foreach (var id in selecoes)
+            {
+                _selecoes.Remove(id);
+                _precos.Remove(id);
+                _ordemSelecoes.Remove(id);
+            }
+            foreach (var id in mercados)
+            {
+                _mercados.Remove(id);
+                _ordemMercados.Remove(id);
+            }
+            _jogos.Remove(jogo);
+            PublicarSemTrava(antes);
+            return true;
+        }
+    }
+
+    /// <summary>
     /// Publica os mercados que abriram ou fecharam so pelo relogio (inicio do jogo alcancado), sem lote
     /// novo. Chamado periodicamente (VigiaRelogioPrecos); sem mudanca, nao publica nada.
     /// </summary>
@@ -193,10 +251,13 @@ public sealed class PriceBook
 
     /// <summary>Precos e catalogo antes da operacao (o aberto/fechado anterior e o _abertosPublicados).</summary>
     private sealed record Foto(
-        Dictionary<SelectionId, Price> Precos, HashSet<SelectionId> Selecoes, HashSet<MarketId> Mercados, HashSet<FixtureId> Jogos);
+        Dictionary<SelectionId, Price> Precos, HashSet<SelectionId> Selecoes, HashSet<MarketId> Mercados,
+        Dictionary<FixtureId, (FixtureStatus Status, DateTimeOffset Inicio)> Jogos, HashSet<MarketId> MercadosAoVivo);
 
     private Foto FotoSemTrava() => new(
-        new Dictionary<SelectionId, Price>(_precos), [.. _selecoes.Keys], [.. _mercados.Keys], [.. _jogos.Keys]);
+        new Dictionary<SelectionId, Price>(_precos), [.. _selecoes.Keys], [.. _mercados.Keys],
+        _jogos.ToDictionary(kv => kv.Key, kv => (kv.Value.Status, kv.Value.Inicio)),
+        [.. _mercados.Values.Where(m => m.AoVivo).Select(m => m.Id)]);
 
     private MudancaSelecao? Mudanca(SelectionId id, Price? preco)
         => _selecoes.TryGetValue(id, out var s) && _mercados.TryGetValue(s.MarketId, out var m)
@@ -230,9 +291,13 @@ public sealed class PriceBook
         foreach (var id in antes.Precos.Keys.Where(id => !_precos.ContainsKey(id) && _selecoes.ContainsKey(id)))
             if (Mudanca(id, null) is { } removido) selecoes.Add(removido);
 
+        // Jogo que mudou de status ou de inicio (ex.: entrou ao vivo) e mercado que virou ao vivo tambem
+        // contam: o delta nao carrega esses campos, quem mostra o book recarrega a lista.
         var catalogoMudou = !antes.Selecoes.SetEquals(_selecoes.Keys)
             || !antes.Mercados.SetEquals(_mercados.Keys)
-            || !antes.Jogos.SetEquals(_jogos.Keys);
+            || antes.Jogos.Count != _jogos.Count
+            || _jogos.Any(kv => !antes.Jogos.TryGetValue(kv.Key, out var a) || a.Status != kv.Value.Status || a.Inicio != kv.Value.Inicio)
+            || !antes.MercadosAoVivo.SetEquals(_mercados.Values.Where(m => m.AoVivo).Select(m => m.Id));
 
         var delta = new MudancasBook(mercados, selecoes, catalogoMudou);
         if (!delta.Vazia)
@@ -273,11 +338,21 @@ public sealed class PriceBook
         if (!_mercados.TryGetValue(mercado, out var m) || m.Estado != PriceState.Open)
             return false;
 
+        if (!_jogos.TryGetValue(m.FixtureId, out var j))
+            return false;
+
+        // Ao vivo: mercado marcado como in-play E jogo Live. So os dois juntos: mercado ao vivo de jogo
+        // ainda "agendado" (ou ja encerrado) segue a regra de pre-jogo; mercado pre-jogo de jogo Live
+        // fecha no inicio, como sempre.
+        if (EmJogoAoVivo(m, j))
+            return true;
+
         // Jogo encerrado, adiado, abandonado ou suspenso fecha os mercados dele. E jogo cujo inicio ja
         // chegou tambem, mesmo "agendado" no feed: sem isso, entre dois ciclos do feed, a odd pre-jogo
         // seguiria aberta com a bola rolando.
-        return _jogos.TryGetValue(m.FixtureId, out var j)
-               && j.Status is FixtureStatus.Scheduled or FixtureStatus.Live
+        return j.Status is FixtureStatus.Scheduled or FixtureStatus.Live
                && _relogio.GetUtcNow() < j.Inicio;
     }
+
+    private static bool EmJogoAoVivo(Market m, Fixture? j) => m.AoVivo && j?.Status == FixtureStatus.Live;
 }

@@ -49,12 +49,18 @@ public sealed class ApiFixture : IAsyncLifetime
         => new WebApplicationFactory<Program>().WithWebHostBuilder(b =>
         {
             b.UseEnvironment("Development");
+            // Simulador ao vivo desligado: ele mexe odds/estado no book em segundo plano (testes instaveis).
+            // UseSetting (e nao ConfigureAppConfiguration): o registro do DI le a flag cedo.
+            b.UseSetting("Feed:SimularAoVivo", "false");
             b.ConfigureAppConfiguration((_, c) => c.AddInMemoryCollection(new Dictionary<string, string?>
             {
                 ["LimiteLogin:Requisicoes"] = limiteLoginPorIp.ToString(System.Globalization.CultureInfo.InvariantCulture),
                 ["LimiteLogin:JanelaSegundos"] = janelaSegundos.ToString(System.Globalization.CultureInfo.InvariantCulture),
             }));
         });
+
+    /// <summary>Servicos da API em teste (ex.: publicar um fim de jogo na FonteResultados).</summary>
+    public IServiceProvider Servicos => _fabrica.Services;
 
     public string TokenGerente { get; private set; } = "";
     public string TokenAdmin { get; private set; } = "";

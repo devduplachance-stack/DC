@@ -46,12 +46,17 @@ public sealed record Fixture(
     string? Arbitro = null,
     string? ArbitroPais = null);
 
+/// <param name="AoVivo">
+/// Mercado ao vivo (in-play): segue aberto depois do inicio do jogo enquanto o jogo estiver Live e o
+/// mercado Open; a suspensao e o bloqueio. Opcional (aditivo): false = pre-jogo, fecha no inicio.
+/// </param>
 public sealed record Market(
     MarketId Id,
     FixtureId FixtureId,
     string Tipo,           // ex.: "1x2", "total_gols", "handicap_asiatico"
     string Nome,
-    PriceState Estado);
+    PriceState Estado,
+    bool AoVivo = false);
 
 public sealed record Selection(
     SelectionId Id,
@@ -66,7 +71,19 @@ public sealed record Selection(
 /// Inicio do jogo no catalogo da casa (Fixture.Inicio), para a aceitacao recusar aposta em jogo que ja
 /// comecou. Opcional (aditivo): null = a fonte nao informou, e so a checagem do mercado vale.
 /// </param>
-public sealed record SelectionLink(SelectionId SelectionId, MarketId MarketId, FixtureId FixtureId, DateTimeOffset? InicioJogo = null);
+/// <param name="AoVivo">
+/// A selecao esta num mercado ao vivo de um jogo em andamento: o corte no inicio do jogo nao vale para
+/// ela (vale o mercado aberto e o atraso de aceite ao vivo). Opcional (aditivo): false = pre-jogo.
+/// </param>
+/// <param name="Mandante">Nome do mandante no catalogo da casa (o bilhete congela no aceite). Opcional (aditivo).</param>
+/// <param name="Visitante">Nome do visitante. Opcional (aditivo).</param>
+/// <param name="Competicao">Nome da competicao (Fixture.Liga, ou o id dela). Opcional (aditivo).</param>
+/// <param name="NomeMercado">Nome do mercado (Market.Nome, ex.: "Total de gols 2.5"). Opcional (aditivo).</param>
+/// <param name="RotuloSelecao">Rotulo da selecao (Selection.Rotulo, ex.: "Mais de 2.5"). Opcional (aditivo).</param>
+public sealed record SelectionLink(
+    SelectionId SelectionId, MarketId MarketId, FixtureId FixtureId, DateTimeOffset? InicioJogo = null, bool AoVivo = false,
+    string? Mandante = null, string? Visitante = null, string? Competicao = null,
+    string? NomeMercado = null, string? RotuloSelecao = null);
 
 /// <summary>Preco versionado. Version + AsOf permitem recusar aposta em odd vencida.</summary>
 public sealed record Price(

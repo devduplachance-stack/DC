@@ -1,0 +1,235 @@
+using System.Globalization;
+using DuplaChance.Shared.Domain;
+
+namespace DuplaChance.Orquestrador;
+
+/// <summary>Placar final: gols no futebol, pontos nos esportes sem empate.</summary>
+public readonly record struct PlacarFinal(int Casa, int Fora)
+{
+    public int Total => Casa + Fora;
+    public override string ToString() => $"{Casa}-{Fora}";
+}
+
+/// <summary>
+/// Resultado de uma selecao. FatorDevolucao: fracao do stake devolvida (push). FracaoGanha: fracao do stake
+/// que ganhou (paga a odd). Linha de quarto liquida em duas metades: MeioGanha = metade ganha + metade
+/// devolvida; MeioPerdida = metade devolvida + metade perdida.
+/// </summary>
+public sealed record ResultadoSelecao(SettlementResult Resultado, decimal FatorDevolucao)
+{
+    public static readonly ResultadoSelecao Ganha = new(SettlementResult.Won, 0m);
+    public static readonly ResultadoSelecao Perdida = new(SettlementResult.Lost, 0m);
+    public static readonly ResultadoSelecao Devolvida = new(SettlementResult.Void, 1m);
+    public static readonly ResultadoSelecao MeioGanha = new(SettlementResult.HalfWon, 0.5m);
+    public static readonly ResultadoSelecao MeioPerdida = new(SettlementResult.HalfLost, 0.5m);
+
+    public static ResultadoSelecao De(bool ganhou) => ganhou ? Ganha : Perdida;
+
+    /// <summary>Do SettlementResult (rota manual): Won, Lost, Void, HalfWon ou HalfLost.</summary>
+    public static ResultadoSelecao? De(SettlementResult r) => r switch
+    {
+        SettlementResult.Won => Ganha,
+        SettlementResult.Lost => Perdida,
+        SettlementResult.Void => Devolvida,
+        SettlementResult.HalfWon => MeioGanha,
+        SettlementResult.HalfLost => MeioPerdida,
+        _ => null,
+    };
+
+    public decimal FracaoGanha => Resultado switch
+    {
+        SettlementResult.Won => 1m,
+        SettlementResult.HalfWon => 0.5m,
+        _ => 0m,
+    };
+
+    /// <summary>
+    /// Quanto a perna multiplica no retorno: fracao ganha x odd + fracao devolvida. Ganha = odd, Perdida = 0,
+    /// Devolvida = 1, MeioGanha = (odd + 1) / 2, MeioPerdida = 1/2.
+    /// </summary>
+    public decimal Multiplicador(decimal odd) => Resultado == SettlementResult.Pending
+        ? throw new InvalidOperationException("Selecao ainda nao apurada nao entra no retorno.")
+        : FracaoGanha * odd + FatorDevolucao;
+
+    /// <summary>
+    /// Junta as duas metades de uma linha de quarto (cada uma Ganha, Devolvida ou Perdida). As meias-linhas
+    /// vizinhas ficam a 0,5 uma da outra, entao "ganha + perde" nao acontece.
+    /// </summary>
+    public static ResultadoSelecao Metades(ResultadoSelecao a, ResultadoSelecao b)
+    {
+        var (ganhas, devolvidas) = (
+            (a == Ganha ? 1 : 0) + (b == Ganha ? 1 : 0),
+            (a == Devolvida ? 1 : 0) + (b == Devolvida ? 1 : 0));
+        return (ganhas, devolvidas) switch
+        {
+            (2, 0) => Ganha,
+            (1, 1) => MeioGanha,
+            (0, 2) => Devolvida,
+            (0, 1) => MeioPerdida,
+            (0, 0) => Perdida,
+            _ => throw new InvalidOperationException($"Metades incompativeis: {a.Resultado} e {b.Resultado}."),
+        };
+    }
+}
+
+/// <summary>
+/// Avalia uma familia de mercados. Tipo e opcao sao os dos ids da casa: mercado "{jogo}:{tipo}" e
+/// selecao "{mercado}:{opcao}" (mesma convencao no simulado, The Odds API e API-Football).
+/// Devolve null quando nao atende o tipo/opcao (o proximo avaliador tenta). Para plugar um esporte
+/// novo (ex.: tenis por games/sets), registre outro IAvaliadorMercado: nada aqui muda.
+/// </summary>
+public interface IAvaliadorMercado
+{
+    ResultadoSelecao? Avaliar(string tipo, string opcao, PlacarFinal placar);
+}
+
+/// <summary>
+/// Liquidacao pelo placar final. Funcoes puras: mesmo placar, mesmo resultado. Mercado ou opcao que
+/// nenhum avaliador conhece: ForaDeEscopo = true e NAO ha resultado (quem chama segura a selecao para a
+/// liquidacao manual; nada de devolver calado). O Resultado devolvido nesse caso e so um marcador.
+/// </summary>
+public sealed class AvaliadorMercado
+{
+    private readonly IReadOnlyList<IAvaliadorMercado> _avaliadores;
+
+    public AvaliadorMercado(IEnumerable<IAvaliadorMercado>? extras = null)
+        => _avaliadores = [.. extras ?? [], new AvaliadorPorPlacar()];
+
+    public static AvaliadorMercado Padrao { get; } = new();
+
+    public (ResultadoSelecao Resultado, bool ForaDeEscopo) Avaliar(string tipo, string opcao, PlacarFinal placar)
+    {
+        foreach (var a in _avaliadores)
+            if (a.Avaliar(tipo, opcao, placar) is { } r)
+                return (r, false);
+        return (ResultadoSelecao.Devolvida, true);
+    }
+
+    /// <summary>Linha do mercado pelo tipo (total_gols_2.5 -> 2.5, handicap_-0.75 -> -0.75); senao null.</summary>
+    public static decimal? LinhaDoTipo(string tipo)
+    {
+        foreach (var prefixo in AvaliadorPorPlacar.PrefixosComLinha)
+            if (tipo.StartsWith(prefixo, StringComparison.Ordinal))
+                return AvaliadorPorPlacar.Linha(tipo[prefixo.Length..]);
+        return null;
+    }
+
+    /// <summary>Tipo e opcao a partir dos ids gravados no bilhete (prefixo do jogo e do mercado).</summary>
+    public static (string Tipo, string Opcao) TipoEOpcao(string jogoId, string mercadoId, string selecaoId)
+    {
+        var tipo = mercadoId.StartsWith(jogoId + ":", StringComparison.Ordinal) ? mercadoId[(jogoId.Length + 1)..] : mercadoId;
+        var opcao = selecaoId.StartsWith(mercadoId + ":", StringComparison.Ordinal) ? selecaoId[(mercadoId.Length + 1)..] : selecaoId;
+        return (tipo, opcao);
+    }
+}
+
+/// <summary>
+/// Mercados decididos so pelo placar final, em gols ou pontos (a regra e a mesma):
+/// 1x2, dupla_chance, ambas_marcam, total_gols_{L} / total_pontos_{L}, handicap_{L do mandante},
+/// faixa_gols, placar_exato ("{casa}-{fora}") e vencedor (2 vias, sem empate).
+/// Totais e handicaps aceitam linha inteira, meia (.5) e de quarto (.25/.75): a de quarto divide o stake
+/// nas duas meias-linhas vizinhas (-0.75 = -0.5 e -1.0; 2.25 = 2.0 e 2.5) e soma as metades.
+/// </summary>
+public sealed class AvaliadorPorPlacar : IAvaliadorMercado
+{
+    internal static readonly string[] PrefixosComLinha = ["total_gols_", "total_pontos_", "handicap_"];
+
+    public ResultadoSelecao? Avaliar(string tipo, string opcao, PlacarFinal p)
+    {
+        if (tipo.StartsWith("total_gols_", StringComparison.Ordinal))
+            return Total(Linha(tipo["total_gols_".Length..]), opcao, p);
+        if (tipo.StartsWith("total_pontos_", StringComparison.Ordinal))
+            return Total(Linha(tipo["total_pontos_".Length..]), opcao, p);
+        if (tipo.StartsWith("handicap_", StringComparison.Ordinal))
+            return Handicap(Linha(tipo["handicap_".Length..]), opcao, p);
+
+        return (tipo, opcao) switch
+        {
+            ("1x2", "casa") => ResultadoSelecao.De(p.Casa > p.Fora),
+            ("1x2", "empate") => ResultadoSelecao.De(p.Casa == p.Fora),
+            ("1x2", "fora") => ResultadoSelecao.De(p.Fora > p.Casa),
+
+            ("dupla_chance", "1x") => ResultadoSelecao.De(p.Casa >= p.Fora),
+            ("dupla_chance", "12") => ResultadoSelecao.De(p.Casa != p.Fora),
+            ("dupla_chance", "x2") => ResultadoSelecao.De(p.Fora >= p.Casa),
+
+            ("ambas_marcam", "sim") => ResultadoSelecao.De(p.Casa > 0 && p.Fora > 0),
+            ("ambas_marcam", "nao") => ResultadoSelecao.De(p.Casa == 0 || p.Fora == 0),
+
+            ("faixa_gols", "0-1") => ResultadoSelecao.De(p.Total <= 1),
+            ("faixa_gols", "2-3") => ResultadoSelecao.De(p.Total is 2 or 3),
+            ("faixa_gols", "4+") => ResultadoSelecao.De(p.Total >= 4),
+
+            // Sem empate (NBA/NFL): o placar final ja inclui prorrogacao. Empate mesmo assim (NFL) = devolvida.
+            ("vencedor", "casa") => p.Casa == p.Fora ? ResultadoSelecao.Devolvida : ResultadoSelecao.De(p.Casa > p.Fora),
+            ("vencedor", "fora") => p.Casa == p.Fora ? ResultadoSelecao.Devolvida : ResultadoSelecao.De(p.Fora > p.Casa),
+
+            ("placar_exato", _) => PlacarExato(opcao, p),
+            _ => null,
+        };
+    }
+
+    /// <summary>Linha invariante ("2.5", "-1.5", "+1.0", "220.5", "-0.75"); null se nao for numero.</summary>
+    internal static decimal? Linha(string texto)
+        => decimal.TryParse(texto, NumberStyles.AllowLeadingSign | NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out var l)
+            ? l
+            : null;
+
+    /// <summary>Linha em passos de 0,25 (inteira, .5 ou quarto). Outra coisa (ex.: 2.1) fica fora.</summary>
+    private static bool LinhaSuportada(decimal linha) => linha * 4 == decimal.Truncate(linha * 4);
+
+    private static bool Quarto(decimal linha) => linha * 2 != decimal.Truncate(linha * 2);
+
+    /// <summary>Compara a margem com zero: positiva ganha, zero devolve (push), negativa perde.</summary>
+    private static ResultadoSelecao PorMargem(decimal margem)
+        => margem > 0 ? ResultadoSelecao.Ganha : margem == 0 ? ResultadoSelecao.Devolvida : ResultadoSelecao.Perdida;
+
+    /// <summary>
+    /// Liquida pela margem em funcao da linha. Linha de quarto: metade em linha - 0,25 e metade em
+    /// linha + 0,25, cada uma pela propria margem, e junta (ResultadoSelecao.Metades).
+    /// </summary>
+    private static ResultadoSelecao PorLinha(decimal linha, Func<decimal, decimal> margem)
+        => Quarto(linha)
+            ? ResultadoSelecao.Metades(PorMargem(margem(linha - 0.25m)), PorMargem(margem(linha + 0.25m)))
+            : PorMargem(margem(linha));
+
+    /// <summary>Mais/menos: total contra a linha. Inteira igual ao total = push; .5 nunca empata; quarto divide.</summary>
+    private static ResultadoSelecao? Total(decimal? linha, string opcao, PlacarFinal p)
+    {
+        if (linha is not { } l || !LinhaSuportada(l))
+            return null;
+        return opcao switch
+        {
+            "mais" => PorLinha(l, x => p.Total - x),
+            "menos" => PorLinha(l, x => x - p.Total),
+            _ => null,
+        };
+    }
+
+    /// <summary>
+    /// Handicap: a linha do tipo e a do mandante; o visitante tem a oposta. Soma a linha ao placar do
+    /// mandante e compara. Inteira pode dar push; .5 nao; quarto divide (-0.75 = -0.5 e -1.0).
+    /// </summary>
+    private static ResultadoSelecao? Handicap(decimal? linha, string opcao, PlacarFinal p)
+    {
+        if (linha is not { } l || !LinhaSuportada(l))
+            return null;
+        return opcao switch
+        {
+            "casa" => PorLinha(l, x => p.Casa + x - p.Fora),
+            // Visitante com a linha oposta (-l): margem dele = fora - l - casa. As metades sao as mesmas.
+            "fora" => PorLinha(-l, x => p.Fora + x - p.Casa),
+            _ => null,
+        };
+    }
+
+    private static ResultadoSelecao? PlacarExato(string opcao, PlacarFinal p)
+    {
+        var partes = opcao.Split('-');
+        return partes.Length == 2
+               && int.TryParse(partes[0], NumberStyles.None, CultureInfo.InvariantCulture, out var c)
+               && int.TryParse(partes[1], NumberStyles.None, CultureInfo.InvariantCulture, out var f)
+            ? ResultadoSelecao.De(c == p.Casa && f == p.Fora)
+            : null;
+    }
+}

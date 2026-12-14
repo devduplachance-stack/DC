@@ -161,11 +161,11 @@ public sealed class LiquidacaoTests : IDisposable
         var id = BilheteAberto(2.0m, 1.5m);
 
         var faltando = () => _liquidacao.LiquidarBilhete(id, Resultados(SettlementResult.Won), Agora);
-        var anulada = () => _liquidacao.LiquidarBilhete(
-            id, Resultados(SettlementResult.Won, SettlementResult.Void), Agora);
+        var pendente = () => _liquidacao.LiquidarBilhete(
+            id, Resultados(SettlementResult.Won, SettlementResult.Pending), Agora);
 
         faltando.Should().Throw<ArgumentException>();
-        anulada.Should().Throw<NotSupportedException>();
+        pendente.Should().Throw<NotSupportedException>();
         Bilhete(id).Status.Should().Be(StatusBilhete.Aberto);
         Saldo().Should().Be(400m);
     }

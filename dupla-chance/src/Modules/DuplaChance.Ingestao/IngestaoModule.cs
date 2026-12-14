@@ -37,6 +37,10 @@ public sealed class IngestaoModule : IModule
         RegistrarFonte(services, config);
 
         services.AddSingleton<AtualizadorPrecos>();
+        // Fim de jogo (IFonteResultado): o Orquestrador assina e liquida. Hoje so o encerrador do
+        // simulador ao vivo publica; o adapter do feed real publica aqui quando entrar.
+        services.AddSingleton<FonteResultados>();
+        services.AddSingleton<IFonteResultado>(sp => sp.GetRequiredService<FonteResultados>());
         // Tempo real (SSE): o vigia sobe antes do seed e cria o barramento, que assina o book.
         services.Configure<TempoRealOpcoes>(config.GetSection(TempoRealOpcoes.Secao));
         services.AddSingleton<BarramentoPrecos>();
@@ -94,6 +98,14 @@ public sealed class IngestaoModule : IModule
         {
             case "" or FonteSimulado:
                 services.AddSingleton<IOddsFeedSource>(sp => sp.GetRequiredService<FeedSimulado>());
+                // Ao vivo simulado: SO aqui, no ramo do feed simulado. Com feed real o SimuladorAoVivo nem
+                // e registrado, entao nunca escreve no book junto com dado real. Feed:SimularAoVivo
+                // (true no appsettings.Development) desliga mesmo no simulado.
+                if (config.GetValue("Feed:SimularAoVivo", false))
+                {
+                    services.Configure<SimuladorAoVivoOpcoes>(config.GetSection(SimuladorAoVivoOpcoes.Secao));
+                    services.AddHostedService<SimuladorAoVivo>();
+                }
                 return;
 
             case FonteApiFootball:
@@ -163,7 +175,8 @@ public sealed class IngestaoModule : IModule
         // saldo e conta continuam exigindo token.
         // Odd servida = odd ofertada (PriceBookOddsPort.Ofertar, com o fator global), a mesma que a aceitacao confere.
         endpoints.MapGet("/api/ingestao/precos", Ok<List<PrecosJogoResposta>> (PriceBook book, PriceBookOddsPort odds) =>
-            TypedResults.Ok(book.Listar().Select(j => new PrecosJogoResposta(
+            // Jogo encerrado ou abandonado nao e vitrine: sai da lista. (Os bilhetes guardam os nomes no aceite.)
+            TypedResults.Ok(book.Listar().Where(j => j.Jogo.Status is not (FixtureStatus.Finished or FixtureStatus.Abandoned)).Select(j => new PrecosJogoResposta(
                 j.Jogo.Id.Value,
                 j.Jogo.Mandante,
                 j.Jogo.Visitante,
@@ -257,6 +270,35 @@ public sealed class IngestaoModule : IModule
             })
                 .RequireAuthorization(new AuthorizeAttribute { Roles = Perfis.Gestao })
                 .WithTags("Ingestao");
+
+            // Fim de jogo a mao (dev): marca o jogo encerrado no book, tira da lista e publica o JogoEncerrado
+            // na fonte de resultados, como o encerrador do simulador (ou o feed real) faz. Para testar a
+            // liquidacao com o placar que quiser (ex.: 1-0 num handicap -0.75 = meio ganho).
+            endpoints.MapPost("/api/ingestao/encerrar", Results<Ok, BadRequest<string>> (
+                EncerrarJogoRequest req, PriceBook book, FonteResultados resultados, TimeProvider relogio) =>
+            {
+                if (string.IsNullOrWhiteSpace(req.Jogo) || req.PlacarCasa < 0 || req.PlacarFora < 0)
+                    return TypedResults.BadRequest("informe jogo e placar (nao negativo)");
+                var status = StatusEncerramento.Encerrado;
+                if (req.Status is { Length: > 0 } texto && (!Enum.TryParse(texto, ignoreCase: true, out status) || !Enum.IsDefined(status)))
+                    return TypedResults.BadRequest("status invalido (use Encerrado, Cancelado ou Abandonado)");
+
+                var agora = relogio.GetUtcNow();
+                var jogo = new FixtureId(req.Jogo);
+                if (book.Listar().FirstOrDefault(j => j.Jogo.Id == jogo) is { } noBook)
+                {
+                    book.Atualizar(new LoteOdds([noBook.Jogo with
+                    {
+                        Status = status == StatusEncerramento.Encerrado ? FixtureStatus.Finished : FixtureStatus.Abandoned,
+                    }], [], [], []), agora);
+                }
+                book.RemoverJogo(jogo); // marca encerrado mesmo fora do book: o feed nao o traz de volta
+                resultados.Publicar(new JogoEncerrado(jogo, req.PlacarCasa, req.PlacarFora, status,
+                    req.MercadosAnulados?.Select(m => new MarketId(m)).ToList(), agora));
+                return TypedResults.Ok();
+            })
+                .RequireAuthorization(new AuthorizeAttribute { Roles = Perfis.Gestao })
+                .WithTags("Ingestao");
         }
     }
 
@@ -276,3 +318,6 @@ public sealed class IngestaoModule : IModule
 
 /// <summary>Dev: Selecao + Odd muda o preco; Mercado (ou a selecao dele) + MercadoAberto suspende/reabre.</summary>
 public sealed record SimularMudancaRequest(string? Selecao, string? Mercado, decimal? Odd, bool? MercadoAberto);
+
+/// <summary>Corpo do POST /api/ingestao/encerrar (dev). Status: Encerrado (padrao), Cancelado ou Abandonado.</summary>
+public sealed record EncerrarJogoRequest(string Jogo, int PlacarCasa, int PlacarFora, string? Status = null, List<string>? MercadosAnulados = null);

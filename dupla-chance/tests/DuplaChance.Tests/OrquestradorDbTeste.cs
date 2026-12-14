@@ -26,6 +26,13 @@ public sealed class OrquestradorDbTeste : IDisposable
 
     public OrquestradorDbContext Db { get; }
 
+    /// <summary>Outro contexto sobre o mesmo banco (ex.: um escopo de DI por evento, como no app).</summary>
+    public OrquestradorDbContext NovoContexto() => new(
+        new DbContextOptionsBuilder<OrquestradorDbContext>()
+            .UseSqlite(_conexao)
+            .ReplaceService<IModelCustomizer, ModeloSqliteDeTeste>()
+            .Options);
+
     public void Dispose()
     {
         Db.Dispose();

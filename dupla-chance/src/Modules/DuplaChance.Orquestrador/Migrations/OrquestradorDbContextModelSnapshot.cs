@@ -63,6 +63,9 @@ namespace DuplaChance.Orquestrador.Migrations
                     b.Property<decimal>("Valor")
                         .HasColumnType("numeric(18,2)");
 
+                    b.Property<decimal?>("ValorPago")
+                        .HasColumnType("numeric(18,2)");
+
                     b.HasKey("Id");
 
                     b.HasIndex("Status");
@@ -81,19 +84,54 @@ namespace DuplaChance.Orquestrador.Migrations
 
                     NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<long>("Id"));
 
+                    b.Property<bool>("AguardandoManual")
+                        .HasColumnType("boolean");
+
                     b.Property<Guid>("BilheteId")
                         .HasColumnType("uuid");
+
+                    b.Property<string>("Competicao")
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)");
+
+                    b.Property<decimal?>("FatorDevolucao")
+                        .HasColumnType("numeric(9,6)");
 
                     b.Property<string>("FixtureId")
                         .IsRequired()
                         .HasColumnType("text");
 
+                    b.Property<decimal?>("Linha")
+                        .HasColumnType("numeric(9,2)");
+
+                    b.Property<string>("Mandante")
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)");
+
                     b.Property<string>("MarketId")
                         .IsRequired()
                         .HasColumnType("text");
 
+                    b.Property<string>("NomeMercado")
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)");
+
                     b.Property<decimal>("Odd")
                         .HasColumnType("numeric(18,6)");
+
+                    b.Property<int?>("PlacarCasa")
+                        .HasColumnType("integer");
+
+                    b.Property<int?>("PlacarFora")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("Resultado")
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
+
+                    b.Property<string>("RotuloSelecao")
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)");
 
                     b.Property<string>("SelectionId")
                         .IsRequired()
@@ -102,11 +140,48 @@ namespace DuplaChance.Orquestrador.Migrations
                     b.Property<long>("VersaoVista")
                         .HasColumnType("bigint");
 
+                    b.Property<string>("Visitante")
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)");
+
                     b.HasKey("Id");
 
                     b.HasIndex("BilheteId");
 
+                    b.HasIndex("FixtureId");
+
                     b.ToTable("bilhete_selecao", (string)null);
+                });
+
+            modelBuilder.Entity("DuplaChance.Orquestrador.ResultadoJogo", b =>
+                {
+                    b.Property<string>("JogoId")
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)");
+
+                    b.Property<DateTimeOffset>("EncerradoEm")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("MercadosAnulados")
+                        .HasColumnType("text");
+
+                    b.Property<int>("PlacarCasa")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("PlacarFora")
+                        .HasColumnType("integer");
+
+                    b.Property<DateTimeOffset>("RegistradoEm")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
+
+                    b.HasKey("JogoId");
+
+                    b.ToTable("resultado_jogo", (string)null);
                 });
 
             modelBuilder.Entity("DuplaChance.Orquestrador.BilheteSelecao", b =>

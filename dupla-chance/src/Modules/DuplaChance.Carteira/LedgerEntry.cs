@@ -13,7 +13,8 @@ public enum LedgerType
     Premio = 3,             // + aposta ganha liquidada
     Estorno = 4,            // + ou - reapuracao ou correcao de resultado
     AjusteGerente = 5,      // + ou - correcao manual registrada, com motivo
-    ZeragemFechamento = 6   // - zera o saldo restante no fechamento semanal
+    ZeragemFechamento = 6,  // - zera o saldo restante no fechamento semanal
+    ApostaDevolvida = 7     // + aposta anulada/push (ou a parte devolvida de linha de quarto): o stake volta
 }
 
 /// <summary>

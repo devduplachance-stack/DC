@@ -1,8 +1,37 @@
 using DuplaChance.Shared.Contracts;
 using DuplaChance.Shared.Domain;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Options;
 
 namespace DuplaChance.Orquestrador;
+
+/// <summary>Regras de aceite (secao "Aceite").</summary>
+public sealed class AceiteOpcoes
+{
+    public const string Secao = "Aceite";
+
+    /// <summary>
+    /// Atraso do aceite ao vivo: a aposta com selecao ao vivo espera este tempo e so entra se, depois
+    /// dele, o mercado continua aberto e a odd continua a mesma (protege contra quem ve o lance antes
+    /// da suspensao chegar). 0 = sem espera (as checagens valem igual).
+    /// </summary>
+    public int AtrasoAceiteAoVivoSegundos { get; set; } = 2;
+}
+
+/// <summary>Espera do aceite ao vivo (abstraida para os testes simularem o que muda durante ela).</summary>
+public interface IEsperaAceiteAoVivo
+{
+    void Esperar(TimeSpan tempo);
+}
+
+public sealed class EsperaAceiteAoVivo : IEsperaAceiteAoVivo
+{
+    public void Esperar(TimeSpan tempo)
+    {
+        if (tempo > TimeSpan.Zero)
+            Thread.Sleep(tempo);
+    }
+}
 
 /// <summary>
 /// Motor de aceitacao: conta -> catalogo da casa -> precos da casa -> risco -> credito -> reserva + bilhete.
@@ -17,11 +46,16 @@ public sealed class BetAcceptanceService : IBetAcceptanceService
     private readonly IRiskEvaluator _risco;
     private readonly IWalletService _carteira;
     private readonly TimeProvider _relogio;
+    private readonly TimeSpan _atrasoAoVivo;
+    private readonly IEsperaAceiteAoVivo _espera;
 
     public BetAcceptanceService(
         OrquestradorDbContext db, IContaPort contas, IOddsIngestionPort odds, IRiskEvaluator risco,
-        IWalletService carteira, TimeProvider relogio)
+        IWalletService carteira, TimeProvider relogio,
+        IOptions<AceiteOpcoes>? opcoes = null, IEsperaAceiteAoVivo? espera = null)
     {
+        _atrasoAoVivo = TimeSpan.FromSeconds(Math.Max(0, (opcoes?.Value ?? new AceiteOpcoes()).AtrasoAceiteAoVivoSegundos));
+        _espera = espera ?? new EsperaAceiteAoVivo();
         _db = db;
         _contas = contas;
         _odds = odds;
@@ -67,6 +101,8 @@ public sealed class BetAcceptanceService : IBetAcceptanceService
         // 3) Precos da casa: jogo ainda nao comecou, mercado aberto, selecao disponivel e odd igual a
         //    que o cliente viu. O inicio vem do catalogo da casa e o "agora" do relogio do app: esta e a
         //    defesa que vale, independente do que o front mostra ou de o feed ja ter atualizado o status.
+        //    Selecao ao vivo (o book diz: mercado in-play de jogo Live) nao tem o corte do inicio; o
+        //    bloqueio dela e a suspensao do mercado, checada aqui e de novo depois do atraso (3b).
         var agora = _relogio.GetUtcNow();
         var selecoes = new List<BilheteSelecao>(aposta.Selecoes.Count);
         var oddTotal = 1m;
@@ -75,22 +111,40 @@ public sealed class BetAcceptanceService : IBetAcceptanceService
             var s = aposta.Selecoes[i];
             var vinculo = vinculos[i];
 
-            if (vinculo.InicioJogo is { } inicio && inicio <= agora)
+            if (!vinculo.AoVivo && vinculo.InicioJogo is { } inicio && inicio <= agora)
                 return Recusar("jogo já começou");
 
-            if (!_odds.MercadoAberto(vinculo.MarketId))
-                return Recusar("mercado fechado");
-
             var preco = _odds.ObterPrecoAtual(s.SelectionId);
-            if (preco is null || preco.Estado != PriceState.Open || preco.Odd <= 1m)
-                return Recusar("seleção indisponível");
-            if (preco.Odd != s.OddVista)
-                return Recusar("odd mudou");
+            if (ChecarPreco(vinculo, preco, s.OddVista) is { } motivo)
+                return Recusar(motivo);
+            if (preco is null)
+                return Recusar("seleção indisponível"); // ChecarPreco ja recusa; aqui so para o compilador
 
             // A odd e os ids que valem sao os da casa; os ids de jogo e mercado do cliente sao ignorados.
             oddTotal *= preco.Odd;
-            selecoes.Add(new BilheteSelecao(
-                vinculo.FixtureId.Value, vinculo.MarketId.Value, vinculo.SelectionId.Value, preco.Odd, preco.Version));
+            var selecao = new BilheteSelecao(
+                vinculo.FixtureId.Value, vinculo.MarketId.Value, vinculo.SelectionId.Value, preco.Odd, preco.Version);
+            // O bilhete congela o que o cliente viu: se desenha sozinho depois, mesmo sem o jogo no book.
+            selecao.Descrever(vinculo.Mandante, vinculo.Visitante, vinculo.Competicao, vinculo.NomeMercado, vinculo.RotuloSelecao,
+                AvaliadorMercado.LinhaDoTipo(AvaliadorMercado.TipoEOpcao(
+                    vinculo.FixtureId.Value, vinculo.MarketId.Value, vinculo.SelectionId.Value).Tipo));
+            selecoes.Add(selecao);
+        }
+
+        // 3b) Ao vivo: espera o atraso de aceite e confere de novo as selecoes ao vivo. Suspendeu (gol,
+        //     escanteio...) ou a odd mexeu nesse meio tempo -> recusa, como na primeira checagem.
+        if (vinculos.Any(v => v.AoVivo))
+        {
+            _espera.Esperar(_atrasoAoVivo);
+            for (var i = 0; i < aposta.Selecoes.Count; i++)
+            {
+                var vinculo = vinculos[i];
+                if (!vinculo.AoVivo)
+                    continue;
+                var s = aposta.Selecoes[i];
+                if (ChecarPreco(vinculo, _odds.ObterPrecoAtual(s.SelectionId), s.OddVista) is { } motivo)
+                    return Recusar(motivo);
+            }
         }
 
         // 4) Risco: Recusar para aqui; Descarregar aceita, mas marca o bilhete para a mesa de risco.
@@ -128,6 +182,18 @@ public sealed class BetAcceptanceService : IBetAcceptanceService
         }
 
         return Aceito(bilhete);
+    }
+
+    /// <summary>Mercado aberto, selecao com preco aberto e odd igual a vista; senao o motivo da recusa.</summary>
+    private string? ChecarPreco(SelectionLink vinculo, Price? preco, decimal oddVista)
+    {
+        if (!_odds.MercadoAberto(vinculo.MarketId))
+            return "mercado fechado";
+        if (preco is null || preco.Estado != PriceState.Open || preco.Odd <= 1m)
+            return "seleção indisponível";
+        if (preco.Odd != oddVista)
+            return "odd mudou";
+        return null;
     }
 
     private static string? Validar(BetSlipInput aposta)

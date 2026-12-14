@@ -38,6 +38,24 @@ public sealed class IngestaoTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Jogo_encerrado_sai_do_book_e_a_atualizacao_do_feed_nao_o_traz_de_volta()
+    {
+        var mudancas = new List<MudancasBook>();
+        _book.Mudou += mudancas.Add;
+
+        _book.RemoverJogo(new FixtureId("fla-cor")).Should().BeTrue();
+        _book.RemoverJogo(new FixtureId("fla-cor")).Should().BeFalse();
+        mudancas.Should().ContainSingle();
+
+        await _atualizador.AtualizarPrecosAsync(); // o feed simulado manda todos os jogos de novo
+
+        _book.Listar().Should().NotContain(j => j.Jogo.Id.Value == "fla-cor");
+        _porta.ObterVinculo(new SelectionId("fla-cor:1x2:casa")).Should().BeNull();
+        _porta.ObterPrecoAtual(new SelectionId("fla-cor:1x2:casa")).Should().BeNull();
+        _book.Listar().Should().Contain(j => j.Jogo.Id.Value == "pal-sao"); // os outros seguem
+    }
+
+    [Fact]
     public void Preco_inexistente_e_indisponivel()
     {
         _porta.ObterPrecoAtual(new SelectionId("fla-cor:1x2:nao-existe")).Should().BeNull();
@@ -50,7 +68,14 @@ public sealed class IngestaoTests : IAsyncLifetime
 
         v.Should().Be(new SelectionLink(
             new SelectionId("pal-sao:ambas_marcam:nao"), new MarketId("pal-sao:ambas_marcam"), new FixtureId("pal-sao"),
-            InicioJogo: new DateTimeOffset(2026, 11, 22, 19, 0, 0, TimeSpan.Zero))); // 2 dias depois, 16h de Brasilia
+            InicioJogo: new DateTimeOffset(2026, 11, 22, 19, 0, 0, TimeSpan.Zero), // 2 dias depois, 16h de Brasilia
+            Mandante: v!.Mandante, Visitante: v.Visitante, Competicao: v.Competicao,
+            NomeMercado: v.NomeMercado, RotuloSelecao: v.RotuloSelecao));
+        v.Mandante.Should().NotBeNullOrWhiteSpace();
+        v.Visitante.Should().NotBeNullOrWhiteSpace();
+        v.Competicao.Should().NotBeNullOrWhiteSpace();
+        v.NomeMercado.Should().NotBeNullOrWhiteSpace();
+        v.RotuloSelecao.Should().NotBeNullOrWhiteSpace();
         _porta.ObterVinculo(new SelectionId("nao-existe")).Should().BeNull();
     }
 

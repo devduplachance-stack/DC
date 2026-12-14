@@ -53,3 +53,10 @@ public sealed record PendenciaResposta(
     DateTimeOffset CriadaEm,
     DateTimeOffset Prazo,
     string Status);
+
+/// <summary>
+/// Um lancamento do extrato. Tipo: CreditoLiberado, Aposta, Premio, ApostaDevolvida, Estorno,
+/// AjusteGerente ou ZeragemFechamento. Valor com sinal (+ credito, - debito). BilheteId: o bilhete
+/// do lancamento (aposta, premio ou devolucao), quando houver.
+/// </summary>
+public sealed record LancamentoResposta(long Id, string Tipo, decimal Valor, DateTimeOffset CriadoEm, Guid? BilheteId);

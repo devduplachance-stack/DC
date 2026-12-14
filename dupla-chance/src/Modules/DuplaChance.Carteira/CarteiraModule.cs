@@ -138,6 +138,25 @@ public sealed class CarteiraModule : IModule
             .Produces(StatusCodes.Status401Unauthorized)
             .WithTags("Carteira");
 
+        // Extrato (dono OU gestao), do mais recente ao mais antigo. Premio e aposta devolvida sao tipos
+        // separados: o reembolso nao aparece como premio.
+        endpoints.MapGet("/api/carteira/{clienteId:guid}/extrato",
+            Results<Ok<List<LancamentoResposta>>, ForbidHttpResult> (Guid clienteId, int? limite, ClaimsPrincipal usuario, CarteiraDbContext db) =>
+        {
+            if (!usuario.PodeAcessarCliente(clienteId))
+                return TypedResults.Forbid();
+            var lancamentos = db.Lancamentos.AsNoTracking()
+                .Where(x => x.ClientId == clienteId)
+                .OrderByDescending(x => x.Id)
+                .Take(Math.Clamp(limite ?? 50, 1, 200))
+                .ToList();
+            return TypedResults.Ok(lancamentos.Select(x => new LancamentoResposta(
+                x.Id, x.Tipo.ToString(), x.Valor, x.CriadoEm, BilheteDaChave(x.IdempotencyKey))).ToList());
+        })
+            .RequireAuthorization()
+            .Produces(StatusCodes.Status401Unauthorized)
+            .WithTags("Carteira");
+
         // ---- So em Development ----
         // Fechamento e vencimento de pendencias viram JOBS AGENDADOS em producao (por isso auditam com
         // o ator Sistema). Aqui ficam como gatilhos manuais, para testar o ciclo sem esperar o relogio.
@@ -210,6 +229,15 @@ public sealed class CarteiraModule : IModule
         var s = bloqueios.Situacao(clienteId);
         var bloqueio = s.UltimoBloqueio is { } b ? BloqueioResposta.De(b, gestao: true) : null;
         return TypedResults.Ok(new ContaResposta(clienteId, s.Estado.ToString(), s.PodeApostar, bloqueio));
+    }
+
+    /// <summary>Bilhete das chaves "aposta:{id}" e "premio:{id}" (o retorno, premio ou devolucao); senao null.</summary>
+    private static Guid? BilheteDaChave(string chave)
+    {
+        foreach (var prefixo in new[] { "aposta:", "premio:" })
+            if (chave.StartsWith(prefixo, StringComparison.Ordinal) && Guid.TryParse(chave[prefixo.Length..], out var id))
+                return id;
+        return null;
     }
 }
 

@@ -43,6 +43,14 @@ public interface IWalletService
     void ReservarAposta(ClientId cliente, Money valor, string idempotencyKey);
     /// <param name="liquidadoEm">Instante da liquidacao do bilhete: vira o CriadoEm do lancamento de premio.</param>
     void CreditarPremio(ClientId cliente, Money valor, string idempotencyKey, DateTimeOffset liquidadoEm);
+
+    /// <summary>
+    /// Credito de aposta devolvida (anulada, push, ou a parte devolvida de uma linha de quarto): entra no
+    /// extrato como "Aposta devolvida", nao como premio. (Acrescimo com implementacao padrao: quem
+    /// implementa a interface e nao sobrescreve continua compilando e lanca como premio.)
+    /// </summary>
+    void CreditarDevolucao(ClientId cliente, Money valor, string idempotencyKey, DateTimeOffset liquidadoEm)
+        => CreditarPremio(cliente, valor, idempotencyKey, liquidadoEm);
 }
 
 /// <summary>Estado da conta, implementado pela Carteira. So a conta Bloqueada nao pode apostar.</summary>
@@ -84,4 +92,32 @@ public interface IAjusteOddsPort
 
     /// <summary>O fator mudou: toda odd ofertada mudou (a Ingestao reemite os precos em tempo real).</summary>
     event Action? Alterado;
+}
+
+/// <summary>Como o jogo terminou. Cancelado/Abandonado: toda selecao do jogo e devolvida.</summary>
+public enum StatusEncerramento { Encerrado = 1, Cancelado = 2, Abandonado = 3 }
+
+/// <summary>
+/// Fim de jogo com o placar final: gols no futebol, pontos nos esportes sem empate (NBA/NFL).
+/// (Acrescimo: nenhum contrato acima mudou.)
+/// </summary>
+/// <param name="MercadosAnulados">Mercados anulados pela fonte (ex.: cancelado pelo provedor): as selecoes deles sao devolvidas. Null = nenhum.</param>
+/// <param name="EncerradoEm">Quando o jogo terminou, se a fonte informar.</param>
+public sealed record JogoEncerrado(
+    FixtureId JogoId,
+    int PlacarCasa,
+    int PlacarFora,
+    StatusEncerramento Status,
+    IReadOnlyCollection<MarketId>? MercadosAnulados = null,
+    DateTimeOffset? EncerradoEm = null);
+
+/// <summary>
+/// Fonte de resultados (fim de jogo), implementada pela Ingestao: hoje o encerrador do simulador ao
+/// vivo; depois, o adapter do feed real (canal de placar/status) publica o mesmo evento. Quem liquida
+/// (Orquestrador) so assina esta porta. O assinante tem de ser rapido (so enfileira).
+/// (Acrescimo: nenhum contrato acima mudou.)
+/// </summary>
+public interface IFonteResultado
+{
+    event Action<JogoEncerrado>? JogoEncerrado;
 }

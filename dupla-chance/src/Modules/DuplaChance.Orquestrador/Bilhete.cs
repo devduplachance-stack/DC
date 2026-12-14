@@ -1,11 +1,14 @@
 using System.Security.Cryptography;
 using System.Text;
+using DuplaChance.Shared.Contracts;
 using DuplaChance.Shared.Domain;
 
 namespace DuplaChance.Orquestrador;
 
-// Gravado como inteiro: nunca renumerar.
-public enum StatusBilhete { Aberto = 1, Ganho = 2, Perdido = 3 }
+// Gravado como inteiro: nunca renumerar. Depois de liquidado, o status sai do retorno (ValorPago) contra o
+// stake: Ganho = voltou mais que o stake; Devolvido = voltou exatamente o stake (anulada, push); Perdido =
+// voltou menos (0, ou parte, ex.: meia-derrota numa linha de quarto).
+public enum StatusBilhete { Aberto = 1, Ganho = 2, Perdido = 3, Devolvido = 4 }
 
 /// <summary>
 /// Bilhete aceito. Guarda o que o cliente apostou e a odd total travada no aceite.
@@ -46,19 +49,32 @@ public sealed class Bilhete
     public string? MotivoRisco { get; private set; }
     public DateTimeOffset CriadoEm { get; private set; }
     public DateTimeOffset? LiquidadoEm { get; private set; }    // nulo enquanto o bilhete esta Aberto
+
+    /// <summary>
+    /// Retorno creditado na liquidacao (premio do Ganho, stake do Devolvido, 0 do Perdido). Nulo enquanto
+    /// Aberto. Na multipla com perna devolvida, o Ganho paga menos que o PremioPotencial (perna vale 1).
+    /// </summary>
+    public decimal? ValorPago { get; private set; }
     public List<BilheteSelecao> Selecoes { get; private set; } = new();
 
-    /// <summary>Aberto -> Ganho. O premio e creditado por quem liquida (LiquidacaoService).</summary>
-    public void MarcarGanho(DateTimeOffset agora) => Liquidar(StatusBilhete.Ganho, agora);
+    /// <summary>Aberto -> Ganho, pagando o premio travado no aceite. Quem credita e quem liquida (LiquidacaoService).</summary>
+    public void MarcarGanho(DateTimeOffset agora) => Liquidar(StatusBilhete.Ganho, PremioPotencial, agora);
 
     /// <summary>Aberto -> Perdido. Nao gera lancamento: o valor da aposta ja saiu no aceite.</summary>
-    public void MarcarPerdido(DateTimeOffset agora) => Liquidar(StatusBilhete.Perdido, agora);
+    public void MarcarPerdido(DateTimeOffset agora) => Liquidar(StatusBilhete.Perdido, 0m, agora);
 
-    private void Liquidar(StatusBilhete destino, DateTimeOffset agora)
+    /// <summary>
+    /// Aberto -> Ganho, Perdido ou Devolvido com o retorno calculado (ver CalculoRetorno). Quem credita o
+    /// retorno e quem liquida, antes de marcar.
+    /// </summary>
+    public void Liquidar(StatusBilhete destino, decimal valorPago, DateTimeOffset agora)
     {
+        if (destino == StatusBilhete.Aberto)
+            throw new ArgumentOutOfRangeException(nameof(destino), "Liquidar exige Ganho, Perdido ou Devolvido.");
         if (Status != StatusBilhete.Aberto)
             throw new InvalidOperationException($"Bilhete ja liquidado: {Status} -> {destino}.");
         Status = destino;
+        ValorPago = valorPago;
         LiquidadoEm = agora;
     }
 
@@ -95,4 +111,128 @@ public sealed class BilheteSelecao
     public string SelectionId { get; private set; } = default!;
     public decimal Odd { get; private set; }
     public long VersaoVista { get; private set; }
+
+    // Congelado no aceite (o bilhete se desenha sozinho, sem o book). Nulo em bilhete antigo que o book ja
+    // nao tinha quando o preenchimento rodou.
+    public string? Mandante { get; private set; }
+    public string? Visitante { get; private set; }
+    public string? Competicao { get; private set; }
+    public string? NomeMercado { get; private set; }
+    public string? RotuloSelecao { get; private set; }
+    /// <summary>Linha do mercado (total, handicap), se tiver: 2.5, -0.75...</summary>
+    public decimal? Linha { get; private set; }
+
+    /// <summary>
+    /// O jogo terminou, mas o mercado nao e liquidavel automaticamente (desconhecido): a selecao fica sem
+    /// resultado, esperando o gerente (rota manual). Nada de devolver calado.
+    /// </summary>
+    public bool AguardandoManual { get; private set; }
+
+    /// <summary>Grava o que o cliente viu (nomes e linha). So preenche o que ainda esta vazio.</summary>
+    public bool Descrever(string? mandante, string? visitante, string? competicao, string? nomeMercado, string? rotuloSelecao, decimal? linha)
+    {
+        var antes = (Mandante, Visitante, Competicao, NomeMercado, RotuloSelecao, Linha);
+        Mandante ??= mandante;
+        Visitante ??= visitante;
+        Competicao ??= competicao;
+        NomeMercado ??= nomeMercado;
+        RotuloSelecao ??= rotuloSelecao;
+        Linha ??= linha;
+        return antes != (Mandante, Visitante, Competicao, NomeMercado, RotuloSelecao, Linha);
+    }
+
+    /// <summary>Segura a selecao para a liquidacao manual. Devolve true so na primeira vez (para alertar uma vez).</summary>
+    public bool MarcarAguardandoManual(PlacarFinal placar)
+    {
+        if (AguardandoManual || Resultado is not null)
+            return false;
+        AguardandoManual = true;
+        PlacarCasa = placar.Casa;
+        PlacarFora = placar.Fora;
+        return true;
+    }
+
+    /// <summary>Resultado da selecao pelo placar final (nulo enquanto o jogo dela nao terminou).</summary>
+    public SettlementResult? Resultado { get; private set; }
+    public decimal? FatorDevolucao { get; private set; }
+    public int? PlacarCasa { get; private set; }
+    public int? PlacarFora { get; private set; }
+
+    /// <summary>Grava o resultado e o placar final do jogo. Uma vez so: resultado ja gravado nao muda.</summary>
+    public bool Apurar(ResultadoSelecao resultado, PlacarFinal? placar)
+    {
+        if (Resultado is not null)
+            return false;
+        Resultado = resultado.Resultado;
+        FatorDevolucao = resultado.FatorDevolucao;
+        PlacarCasa = placar?.Casa ?? PlacarCasa;
+        PlacarFora = placar?.Fora ?? PlacarFora;
+        AguardandoManual = false;
+        return true;
+    }
+
+    /// <summary>Resultado ja apurado, no formato do avaliador (nulo se ainda nao).</summary>
+    public ResultadoSelecao? ResultadoApurado
+        => Resultado is { } r ? new ResultadoSelecao(r, FatorDevolucao ?? 0m) : null;
+}
+
+/// <summary>
+/// Retorno do bilhete (funcao pura). ValorPago = total devolvido ao cliente, em qualquer desfecho:
+/// - qualquer perna perdida: Perdido, 0;
+/// - falta perna: ainda Aberto;
+/// - senao stake x produto dos multiplicadores (odd da ganha, 1 da devolvida, (odd+1)/2 da meio ganha,
+///   1/2 da meio perdida), em centavos como o PremioPotencial do aceite. O status sai do retorno contra o
+///   stake: maior = Ganho, igual = Devolvido (todas anuladas, push), menor = Perdido (ex.: meia-derrota).
+/// Assim o resultado do cliente e sempre ValorPago - stake, e o da casa o oposto (fechamento semanal).
+/// </summary>
+public static class CalculoRetorno
+{
+    public static (StatusBilhete Status, decimal ValorPago) Calcular(
+        decimal stake, IReadOnlyList<(decimal Odd, ResultadoSelecao? Resultado)> pernas)
+    {
+        if (pernas.Any(p => p.Resultado?.Resultado == SettlementResult.Lost))
+            return (StatusBilhete.Perdido, 0m);
+        if (pernas.Any(p => p.Resultado is null))
+            return (StatusBilhete.Aberto, 0m);
+
+        var fator = pernas.Aggregate(1m, (acc, p) => acc * p.Resultado!.Multiplicador(p.Odd));
+        var valorPago = Math.Round(stake * fator, 2, MidpointRounding.AwayFromZero);
+        var status = valorPago > stake ? StatusBilhete.Ganho
+            : valorPago == stake ? StatusBilhete.Devolvido
+            : StatusBilhete.Perdido;
+        return (status, valorPago);
+    }
+}
+
+/// <summary>
+/// Resultado final de um jogo, gravado quando ele encerra (evento da fonte de resultados): a reconciliacao
+/// periodica liquida a partir daqui se o evento em memoria se perder (ex.: a API reiniciou). Uma linha por
+/// jogo; o primeiro resultado vale (liquidacao e uma vez so).
+/// </summary>
+public sealed class ResultadoJogo
+{
+    private ResultadoJogo() { } // EF
+
+    public ResultadoJogo(string jogoId, int placarCasa, int placarFora, StatusEncerramento status,
+        IEnumerable<string>? mercadosAnulados, DateTimeOffset encerradoEm, DateTimeOffset registradoEm)
+    {
+        JogoId = jogoId;
+        PlacarCasa = placarCasa;
+        PlacarFora = placarFora;
+        Status = status;
+        MercadosAnulados = mercadosAnulados?.ToList() is { Count: > 0 } m ? string.Join('\n', m) : null;
+        EncerradoEm = encerradoEm;
+        RegistradoEm = registradoEm;
+    }
+
+    public string JogoId { get; private set; } = default!;
+    public int PlacarCasa { get; private set; }
+    public int PlacarFora { get; private set; }
+    public StatusEncerramento Status { get; private set; }
+    /// <summary>Mercados anulados pela fonte, um por linha (null = nenhum).</summary>
+    public string? MercadosAnulados { get; private set; }
+    public DateTimeOffset EncerradoEm { get; private set; }
+    public DateTimeOffset RegistradoEm { get; private set; }
+
+    public IReadOnlyList<string> ListaMercadosAnulados => MercadosAnulados?.Split('\n') ?? [];
 }

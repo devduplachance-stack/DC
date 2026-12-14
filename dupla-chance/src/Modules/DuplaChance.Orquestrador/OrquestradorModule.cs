@@ -31,8 +31,17 @@ public sealed class OrquestradorModule : IModule
                 o.UseNpgsql(config.GetConnectionString("Postgres"));
         });
         services.TryAddSingleton(TimeProvider.System);
+        services.Configure<AceiteOpcoes>(config.GetSection(AceiteOpcoes.Secao));
+        services.TryAddSingleton<IEsperaAceiteAoVivo, EsperaAceiteAoVivo>();
         services.AddScoped<IBetAcceptanceService, BetAcceptanceService>();
         services.AddScoped<LiquidacaoService>();
+        // Liquidacao automatica: fim de jogo (IFonteResultado, da Ingestao) -> LiquidarJogo, um de cada vez.
+        // Mercados novos (ex.: tenis) entram registrando outro IAvaliadorMercado.
+        services.Configure<LiquidacaoOpcoes>(config.GetSection(LiquidacaoOpcoes.Secao));
+        services.TryAddSingleton<TravaLiquidacao>();
+        services.TryAddSingleton<BarramentoBilhetes>();
+        services.TryAddSingleton(sp => new AvaliadorMercado(sp.GetServices<IAvaliadorMercado>()));
+        services.AddHostedService<LiquidacaoAutomatica>();
         services.AddScoped<IBilheteConsulta, BilheteConsulta>();
     }
 
@@ -93,7 +102,7 @@ public sealed class OrquestradorModule : IModule
             if (!string.IsNullOrWhiteSpace(status))
             {
                 if (!Enum.TryParse<StatusBilhete>(status, ignoreCase: true, out var filtro) || !Enum.IsDefined(filtro))
-                    return TypedResults.BadRequest(new ErroOrquestrador("status inválido (use Aberto, Ganho ou Perdido)"));
+                    return TypedResults.BadRequest(new ErroOrquestrador("status inválido (use Aberto, Ganho, Perdido ou Devolvido)"));
                 consulta = consulta.Where(b => b.Status == filtro);
             }
 
@@ -108,19 +117,34 @@ public sealed class OrquestradorModule : IModule
                 b.MesaDeRisco,
                 b.CriadoEm,
                 b.LiquidadoEm,
-                b.Selecoes.Select(s => new BilheteSelecaoResposta(s.SelectionId, s.MarketId, s.FixtureId, s.Odd)).ToList()))
+                b.Selecoes.Select(s => new BilheteSelecaoResposta(
+                    s.SelectionId, s.MarketId, s.FixtureId, s.Odd, s.Resultado?.ToString(), s.PlacarCasa, s.PlacarFora,
+                    s.Mandante, s.Visitante, s.Competicao, s.NomeMercado, s.RotuloSelecao, s.Linha, s.AguardandoManual)).ToList(),
+                b.ValorPago))
                 .ToList());
         })
             .RequireAuthorization()
             .Produces(StatusCodes.Status401Unauthorized)
             .WithTags("Bilhetes");
 
+        // Push das liquidacoes do proprio cliente (status, retorno, saldo). Bearer no cabecalho (fetch).
+        endpoints.MapGet("/api/bilhetes/stream", [Authorize(Roles = Perfis.Cliente)]
+            async (HttpContext http, ClaimsPrincipal usuario, BarramentoBilhetes barramento) =>
+        {
+            if (usuario.ClientIdDoToken() is not { } clienteId)
+            {
+                http.Response.StatusCode = StatusCodes.Status403Forbidden;
+                return;
+            }
+            await StreamBilhetes.Servir(http, clienteId, barramento);
+        }).ExcludeFromDescription();
+
         endpoints.MapPost("/api/bilhetes/{bilheteId:guid}/liquidar", [Authorize(Roles = Perfis.Gestao)]
             Results<Ok<LiquidacaoResposta>, NotFound<ErroOrquestrador>, BadRequest<ErroOrquestrador>>
             (Guid bilheteId, LiquidarRequest req, ClaimsPrincipal usuario, LiquidacaoService liquidacao, TimeProvider relogio) =>
         {
             if (req.Resultados is null || req.Resultados.Count == 0)
-                return TypedResults.BadRequest(new ErroOrquestrador("informe o resultado de cada seleção (Won ou Lost)"));
+                return TypedResults.BadRequest(new ErroOrquestrador("informe o resultado de cada seleção (Won, Lost, Void, HalfWon ou HalfLost)"));
             // liquidadoEm retroativo so em dev: em producao jogaria o resultado numa semana ja fechada.
             if (req.LiquidadoEm is not null && !ambiente.IsDevelopment())
                 return TypedResults.BadRequest(new ErroOrquestrador("'liquidadoEm' só é aceito em desenvolvimento"));
@@ -129,7 +153,7 @@ public sealed class OrquestradorModule : IModule
             foreach (var (selecao, valor) in req.Resultados)
             {
                 if (!Enum.TryParse<SettlementResult>(valor, ignoreCase: true, out var resultado) || !Enum.IsDefined(resultado))
-                    return TypedResults.BadRequest(new ErroOrquestrador($"resultado inválido para {selecao}: use Won ou Lost"));
+                    return TypedResults.BadRequest(new ErroOrquestrador($"resultado inválido para {selecao}: use Won, Lost, Void, HalfWon ou HalfLost"));
                 resultados[new SelectionId(selecao)] = resultado;
             }
 
@@ -157,7 +181,8 @@ public sealed class OrquestradorModule : IModule
 }
 
 /// <summary>
-/// Corpo do POST /api/bilhetes/{id}/liquidar: resultado por SelectionId ("Won" ou "Lost") e, so em
+/// Corpo do POST /api/bilhetes/{id}/liquidar: resultado por SelectionId ("Won", "Lost", "Void", "HalfWon"
+/// ou "HalfLost"; perna ja apurada pelo placar final fica como esta) e, so em
 /// Development, o instante da liquidacao (padrao: agora).
 /// </summary>
 public sealed record LiquidarRequest(Dictionary<string, string>? Resultados, DateTimeOffset? LiquidadoEm);

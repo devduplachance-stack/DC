@@ -19,6 +19,7 @@ public enum AcaoAuditoria
     DoisFatoresDesativado = 7,
     /// <summary>Admin alterou o fator global das odds. Sem cliente; detalhes "anterior" e "novo" (em %).</summary>
     FatorOddsAlterado = 8,
+    LiquidacaoPendenteManual = 9,
 }
 
 /// <summary>

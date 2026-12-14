@@ -18,7 +18,10 @@ public sealed record ApostaResposta(
     bool MesaDeRisco,
     string? Motivo);
 
-/// <summary>Bilhete, com as selecoes e a odd travada no aceite.</summary>
+/// <summary>
+/// Bilhete, com as selecoes e a odd travada no aceite. Status: Aberto, Ganho, Perdido ou Devolvido.
+/// ValorPago: retorno creditado na liquidacao (null enquanto Aberto).
+/// </summary>
 public sealed record BilheteResposta(
     Guid Id,
     Guid ClienteId,
@@ -30,9 +33,20 @@ public sealed record BilheteResposta(
     bool MesaDeRisco,
     DateTimeOffset CriadoEm,
     DateTimeOffset? LiquidadoEm,
-    IReadOnlyList<BilheteSelecaoResposta> Selecoes);
+    IReadOnlyList<BilheteSelecaoResposta> Selecoes,
+    decimal? ValorPago = null);
 
-public sealed record BilheteSelecaoResposta(string Selecao, string Mercado, string Jogo, decimal Odd);
+/// <summary>
+/// Selecao do bilhete, autossuficiente: nomes, mercado, rotulo e linha congelados no aceite (null em
+/// bilhete antigo que o book ja nao tinha). Resultado (Won, Lost, Void, HalfWon ou HalfLost) e o placar
+/// final: null enquanto o jogo nao terminou. AguardandoManual: o jogo terminou mas o mercado nao e
+/// liquidavel automaticamente; o gerente resolve na liquidacao manual.
+/// </summary>
+public sealed record BilheteSelecaoResposta(
+    string Selecao, string Mercado, string Jogo, decimal Odd,
+    string? Resultado = null, int? PlacarCasa = null, int? PlacarFora = null,
+    string? Mandante = null, string? Visitante = null, string? Competicao = null,
+    string? NomeMercado = null, string? RotuloSelecao = null, decimal? Linha = null, bool AguardandoManual = false);
 
 /// <summary>Estado do bilhete depois da liquidacao. Liquidou = false quando ja estava liquidado.</summary>
 public sealed record LiquidacaoResposta(

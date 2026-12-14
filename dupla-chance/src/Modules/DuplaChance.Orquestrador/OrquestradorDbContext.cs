@@ -7,6 +7,7 @@ public sealed class OrquestradorDbContext : DbContext
     public OrquestradorDbContext(DbContextOptions<OrquestradorDbContext> options) : base(options) { }
 
     public DbSet<Bilhete> Bilhetes => Set<Bilhete>();
+    public DbSet<ResultadoJogo> ResultadosJogo => Set<ResultadoJogo>();
 
     protected override void OnModelCreating(ModelBuilder b)
     {
@@ -18,6 +19,7 @@ public sealed class OrquestradorDbContext : DbContext
         e.Property(x => x.Valor).HasColumnType("numeric(18,2)");
         e.Property(x => x.PremioPotencial).HasColumnType("numeric(18,2)");
         e.Property(x => x.OddTotal).HasColumnType("numeric(18,6)");
+        e.Property(x => x.ValorPago).HasColumnType("numeric(18,2)");
         // A idempotencia vive aqui: a mesma requisicao do mesmo cliente nunca vira dois bilhetes.
         e.HasIndex(x => new { x.ClientId, x.RequestId }).IsUnique();
         e.HasIndex(x => x.Status);
@@ -27,5 +29,23 @@ public sealed class OrquestradorDbContext : DbContext
         s.ToTable("bilhete_selecao");
         s.HasKey(x => x.Id);
         s.Property(x => x.Odd).HasColumnType("numeric(18,6)");
+        s.Property(x => x.Resultado).HasConversion<string>().HasMaxLength(20); // enum do Shared: grava o nome
+        s.Property(x => x.FatorDevolucao).HasColumnType("numeric(9,6)");
+        s.Ignore(x => x.ResultadoApurado);
+        // Liquidacao automatica: selecoes ainda nao apuradas de um jogo.
+        s.HasIndex(x => x.FixtureId);
+        foreach (var texto in new[] { nameof(BilheteSelecao.Mandante), nameof(BilheteSelecao.Visitante), nameof(BilheteSelecao.Competicao) })
+            s.Property(texto).HasMaxLength(200);
+        s.Property(x => x.NomeMercado).HasMaxLength(200);
+        s.Property(x => x.RotuloSelecao).HasMaxLength(200);
+        s.Property(x => x.Linha).HasColumnType("numeric(9,2)");
+
+        // Resultado final de cada jogo (reconciliacao): um por jogo.
+        var r = b.Entity<ResultadoJogo>();
+        r.ToTable("resultado_jogo");
+        r.HasKey(x => x.JogoId);
+        r.Property(x => x.JogoId).HasMaxLength(200);
+        r.Property(x => x.Status).HasConversion<string>().HasMaxLength(20); // enum do Shared: grava o nome
+        r.Ignore(x => x.ListaMercadosAnulados);
     }
 }

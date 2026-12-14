@@ -27,6 +27,13 @@ public sealed class CarteiraDbTeste : IDisposable
 
     public CarteiraDbContext Db { get; }
 
+    /// <summary>Outro contexto sobre o mesmo banco (ex.: um escopo de DI por evento, como no app).</summary>
+    public CarteiraDbContext NovoContexto() => new(
+        new DbContextOptionsBuilder<CarteiraDbContext>()
+            .UseSqlite(_conexao)
+            .ReplaceService<IModelCustomizer, ModeloSqliteDeTeste>()
+            .Options);
+
     public void Dispose()
     {
         Db.Dispose();
