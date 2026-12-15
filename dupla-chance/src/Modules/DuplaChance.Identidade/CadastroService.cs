@@ -127,7 +127,7 @@ public sealed class CadastroService
         return null;
     }
 
-    private static bool EmailValido(string login)
+    internal static bool EmailValido(string login)
     {
         var texto = login.Trim();
         return texto.Length <= 254

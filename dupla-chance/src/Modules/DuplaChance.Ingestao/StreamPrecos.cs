@@ -45,7 +45,7 @@ internal static class StreamPrecos
 
         http.Response.Headers.ContentType = "text/event-stream";
         http.Response.Headers.CacheControl = "no-cache, no-store";
-        http.Response.Headers["X-Accel-Buffering"] = "no"; // proxies (nginx/Railway) nao seguram o stream
+        http.Response.Headers["X-Accel-Buffering"] = "no"; // proxies (nginx/Cloud Run) nao seguram o stream
         http.Features.Get<Microsoft.AspNetCore.Http.Features.IHttpResponseBodyFeature>()?.DisableBuffering();
 
         var ultimoId = http.Request.Headers["Last-Event-ID"].FirstOrDefault();

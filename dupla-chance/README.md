@@ -143,38 +143,11 @@ Feed__Fonte=apifootball ASPNETCORE_ENVIRONMENT=Development \
 curl -s localhost:5080/api/ingestao/status                       # fonte, jogos, cotaApiFootball
 ```
 
-## Deploy (Railway)
+## Deploy
 
-Imagem pelo `Dockerfile` desta pasta (multi-stage: SDK .NET 8 → `aspnet:8.0`, usuário sem
-privilégio, sem o `appsettings.Development.json`). A API escuta em `0.0.0.0:$PORT` (o Railway injeta
-`PORT`; fora dele, 8080).
-
-```bash
-docker build -t dupla-chance-api .
-docker run -p 8080:8080 --env-file .env.producao dupla-chance-api   # teste local da imagem
-```
-
-Variáveis do serviço (nada sensível fica versionado):
-
-| Variável | Valor |
-|---|---|
-| `ASPNETCORE_ENVIRONMENT` | `Production` (já é o padrão da imagem) |
-| `ConnectionStrings__Postgres` | formato Npgsql (não URL), ex. com as referências do plugin Postgres: `Host=${{Postgres.PGHOST}};Port=${{Postgres.PGPORT}};Database=${{Postgres.PGDATABASE}};Username=${{Postgres.PGUSER}};Password=${{Postgres.PGPASSWORD}}` |
-| `Jwt__Chave` | segredo aleatório ≥ 32 bytes (ex.: `openssl rand -base64 48`) |
-| `Frontend__Origens` | URL do front, sem barra final (ex.: `https://dupla-chance-web.up.railway.app`) |
-| `APLICAR_MIGRACOES` | `true` no deploy de teste (instância única) |
-| `Banco__EmMemoria` | não definir (ausente = `false`) |
-| `ProxyReverso__Habilitado` | não definir (fora de dev já é `true`; o proxy do Railway é o único ingresso) |
-
-- Health check do Railway: `GET /health` (checa só o Postgres; o Redis não está ligado).
-- Migrações no startup servem para **uma instância**. Com várias instâncias, desligue
-  `APLICAR_MIGRACOES` e rode as migrações num job antes do deploy (ex.: `dotnet ef migrations bundle`).
-- Chaves do Data Protection (cifram os segredos do 2FA) ficam na tabela `data_protection_keys` do
-  Postgres, criada pelas migrações: sobrevivem a redeploys e reinícios. Com `Banco:EmMemoria = true`
-  continuam no local padrão do ambiente.
-- Rate limit do login por IP real do cliente: a API lê o `X-Forwarded-For` do proxy da plataforma.
-- `dotnet ef database update` fora de dev precisa de `ConnectionStrings__Postgres` no ambiente (o
-  `appsettings.json` não tem connection string).
+Produção (API no Google Cloud Run, front na Vercel, Postgres gerenciado em São Paulo): veja
+[DEPLOY.md](DEPLOY.md). Ele traz todas as variáveis de ambiente, a instância única com CPU sempre
+alocada, os health checks e a ordem do primeiro deploy. Modelo de env: [.env.example](.env.example).
 
 ## Testes
 

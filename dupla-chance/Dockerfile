@@ -1,7 +1,8 @@
 # syntax=docker/dockerfile:1
-# API Dupla Chance para producao (Railway). Contexto de build: esta pasta (dupla-chance/).
+# API Dupla Chance para producao (Google Cloud Run). Contexto de build: esta pasta (dupla-chance/).
+# Toda a configuracao vem de variavel de ambiente (ver DEPLOY.md); nenhum segredo entra na imagem.
 #   docker build -t dupla-chance-api .
-#   docker run -p 8080:8080 -e PORT=8080 -e ConnectionStrings__Postgres=... -e Jwt__Chave=... dupla-chance-api
+#   docker run -p 8080:8080 --env-file .env.producao dupla-chance-api
 
 # ---- build: SDK .NET 8 ----
 FROM mcr.microsoft.com/dotnet/sdk:8.0 AS build
@@ -38,6 +39,7 @@ ENV ASPNETCORE_ENVIRONMENT=Production \
 # Usuario sem privilegio que ja vem na imagem aspnet:8.0.
 USER $APP_UID
 
-# O Railway injeta PORT; fora dele, 8080. Escuta em todas as interfaces (0.0.0.0).
+# O Cloud Run injeta PORT (8080 por padrao); a porta NAO e fixa: o bind e em http://0.0.0.0:${PORT}.
+# Sem PORT (docker run local), 8080. O --urls vence o ASPNETCORE_HTTP_PORTS da imagem base.
 EXPOSE 8080
 ENTRYPOINT ["sh", "-c", "exec dotnet DuplaChance.Api.dll --urls \"http://0.0.0.0:${PORT:-8080}\""]

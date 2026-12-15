@@ -7,7 +7,7 @@ namespace DuplaChance.Api;
 /// <list type="bullet">
 /// <item>Development: sempre, para o dev nao depender do dotnet-ef (comportamento de antes).</item>
 /// <item>Fora de Development: SO com a env explicita APLICAR_MIGRACOES=true. Feito para o deploy de
-/// teste com UMA instancia (Railway). Desligada, a API nao toca no schema e so registra no log.</item>
+/// teste com UMA instancia (Cloud Run, min=max=1). Desligada, a API nao toca no schema e so registra no log.</item>
 /// </list>
 /// Producao com varias instancias NAO deve migrar no startup (duas instancias migrando ao mesmo tempo
 /// disputam o schema): la as migracoes rodam num job separado antes do deploy (ex.: migrations bundle

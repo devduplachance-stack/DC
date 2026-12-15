@@ -14,6 +14,7 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 
 namespace DuplaChance.Identidade;
@@ -103,7 +104,16 @@ public sealed class IdentidadeModule : IModule
 
         services.Configure<SementesDev>(config.GetSection(SementesDev.Secao));
         services.AddHostedService<SemeadorDev>();
+        // Admin inicial de producao (Admin:Email / Admin:Senha, por env): criado no startup se nao existir.
+        services.Configure<AdminInicialOpcoes>(config.GetSection(AdminInicialOpcoes.Secao));
+        services.AddHostedService<BootstrapAdmin>();
     }
+
+    /// <summary>Categoria do log de cada tentativa de login (IP de cliente resolvido).</summary>
+    public const string LogLogin = "DuplaChance.Identidade.Login";
+
+    /// <summary>HttpContext.Items: o X-Forwarded-For como chegou, antes do ForwardedHeaders (Program.cs).</summary>
+    public const string ItemXForwardedForRecebido = "XForwardedForRecebido";
 
     public void MapearEndpoints(IEndpointRouteBuilder endpoints)
     {
@@ -128,8 +138,16 @@ public sealed class IdentidadeModule : IModule
 
         grupo.MapPost("/login",
             Results<Ok<TokenResposta>, UnauthorizedHttpResult, JsonHttpResult<ErroIdentidade>>
-            (LoginRequest req, AutenticacaoService autenticacao) =>
+            (LoginRequest req, AutenticacaoService autenticacao, HttpContext http, ILoggerFactory logs) =>
         {
+            // IP de cliente resolvido pelo ForwardedHeaders (o mesmo que chaveia o rate limit), para conferir no
+            // 1o deploy que e o do cliente e nao o da infra do Google. Junto: o X-Forwarded-For como chegou
+            // (guardado antes do middleware, que o reescreve) e o IP da conexao (X-Original-For, o salto).
+            logs.CreateLogger(LogLogin).LogInformation(
+                "Login: tentativa do IP de cliente {IpCliente} (X-Forwarded-For recebido: {XForwardedFor}; conexao de {IpConexao})",
+                http.Connection.RemoteIpAddress?.ToString() ?? "desconhecido",
+                http.Items[ItemXForwardedForRecebido] as string is { Length: > 0 } recebido ? recebido : "-",
+                http.Request.Headers["X-Original-For"].ToString() is { Length: > 0 } conexao ? conexao : "-");
             var r = autenticacao.Autenticar(req.Login, req.Senha, req.Codigo);
             if (r.Token is { } t)
                 return TypedResults.Ok(new TokenResposta(
