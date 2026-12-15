@@ -159,7 +159,7 @@ public sealed class LiquidacaoService
         }
         var novo = new ResultadoJogo(fim.JogoId.Value, fim.PlacarCasa, fim.PlacarFora, fim.Status,
             fim.MercadosAnulados?.Select(m => m.Value), (fim.EncerradoEm ?? agora).ToUniversalTime(), agora,
-            fim.SetsCasa, fim.SetsFora);
+            fim.SetsCasa, fim.SetsFora, fim.VencedorDesistencia);
         _db.ResultadosJogo.Add(novo);
         try
         {
@@ -188,7 +188,8 @@ public sealed class LiquidacaoService
         {
             _log.LogWarning("Reconciliacao: jogo {Jogo} encerrado com selecao ainda pendente; liquidando", r.JogoId);
             feitos.Add(LiquidarJogo(new JogoEncerrado(new FixtureId(r.JogoId), r.PlacarCasa, r.PlacarFora, r.Status,
-                r.ListaMercadosAnulados.Select(m => new MarketId(m)).ToList(), r.EncerradoEm, r.SetsCasa, r.SetsFora), agora));
+                r.ListaMercadosAnulados.Select(m => new MarketId(m)).ToList(), r.EncerradoEm, r.SetsCasa, r.SetsFora,
+                r.VencedorDesistencia), agora));
         }
         return feitos;
     }
@@ -196,7 +197,8 @@ public sealed class LiquidacaoService
     /// <summary>
     /// Liquidacao automatica de um fim de jogo. Grava o resultado (o primeiro vale: um segundo evento com
     /// outro placar usa o gravado) e apura pelo placar toda selecao ainda nao apurada do jogo:
-    /// Cancelado/Abandonado ou mercado anulado = devolvida; linha de quarto = duas metades; mercado que o
+    /// Cancelado/Abandonado ou mercado anulado = devolvida; Desistencia (tenis) = Vencedor para quem avanca
+    /// (com 1+ set completo) e games devolvidos; linha de quarto = duas metades; mercado que o
     /// avaliador nao conhece = AGUARDANDO MANUAL (sem resultado, auditoria + alerta, o bilhete segue Aberto).
     /// Fecha cada bilhete Aberto que ficou decidido (perna perdida, ou todas as pernas apuradas). Multipla
     /// com perna em jogo que nao terminou segue Aberta. Idempotente: selecao ja apurada e bilhete ja
@@ -211,7 +213,7 @@ public sealed class LiquidacaoService
             var gravado = RegistrarResultadoSemTrava(fim, agora);
             fim = new JogoEncerrado(fim.JogoId, gravado.PlacarCasa, gravado.PlacarFora, gravado.Status,
                 gravado.ListaMercadosAnulados.Select(m => new MarketId(m)).ToList(), gravado.EncerradoEm,
-                gravado.SetsCasa, gravado.SetsFora);
+                gravado.SetsCasa, gravado.SetsFora, gravado.VencedorDesistencia);
             var jogo = fim.JogoId.Value;
             var placar = new PlacarFinal(fim.PlacarCasa, fim.PlacarFora, fim.SetsCasa, fim.SetsFora);
             var anulados = (fim.MercadosAnulados ?? []).Select(m => m.Value).ToHashSet(StringComparer.Ordinal);
@@ -228,7 +230,7 @@ public sealed class LiquidacaoService
             {
                 foreach (var s in bilhete.Selecoes.Where(s => s.FixtureId == jogo && s.Resultado is null && !s.AguardandoManual))
                 {
-                    if (AvaliarSelecao(s, placar, jogoAnulado, anulados) is { } resultado)
+                    if (AvaliarSelecao(s, fim, placar, jogoAnulado, anulados) is { } resultado)
                     {
                         if (s.Apurar(resultado, placar))
                             apuradas++;
@@ -258,6 +260,7 @@ public sealed class LiquidacaoService
                     ["placar"] = $"{placar.Casa}-{placar.Fora}",
                     ["sets"] = placar.SetsCasa is { } sc && placar.SetsFora is { } sf ? $"{sc}-{sf}" : null, // tenis
                     ["statusJogo"] = fim.Status.ToString(),
+                    ["avancaPorDesistencia"] = fim.VencedorDesistencia, // tenis, so na desistencia
                     ["selecoes"] = string.Join(", ", bilhete.Selecoes.Select(s => $"{s.SelectionId}={s.Resultado?.ToString() ?? "Pendente"}")),
                 });
                 Publicar(bilhete);
@@ -267,6 +270,7 @@ public sealed class LiquidacaoService
                 "Fim de jogo {Jogo} {Placar} ({Status}): {Apuradas} selecoes apuradas, {Liquidados} bilhetes liquidados",
                 jogo, fim.SetsCasa is { } setsC && fim.SetsFora is { } setsF
                     ? $"{fim.PlacarCasa}-{fim.PlacarFora} games, sets {setsC}-{setsF}" // tenis
+                        + (fim.VencedorDesistencia is { } avanca ? $", avanca {avanca}" : "")
                     : $"{fim.PlacarCasa}-{fim.PlacarFora}",
                 fim.Status, apuradas, liquidados.Count);
             return new LiquidacaoJogoResultado(fim.JogoId, apuradas, liquidados);
@@ -278,12 +282,18 @@ public sealed class LiquidacaoService
     }
 
     /// <summary>Resultado da selecao, ou null quando o mercado nao e liquidavel automaticamente.</summary>
-    private ResultadoSelecao? AvaliarSelecao(BilheteSelecao s, PlacarFinal placar, bool jogoAnulado, HashSet<string> anulados)
+    private ResultadoSelecao? AvaliarSelecao(
+        BilheteSelecao s, JogoEncerrado fim, PlacarFinal placar, bool jogoAnulado, HashSet<string> anulados)
     {
         if (jogoAnulado || anulados.Contains(s.MarketId))
             return ResultadoSelecao.Devolvida;
 
         var (tipo, opcao) = AvaliadorMercado.TipoEOpcao(s.FixtureId, s.MarketId, s.SelectionId);
+        // Desistencia (tenis): Vencedor para quem avanca (com 1+ set completo), o resto devolvido. Em outro
+        // esporte nao ha vencedor_partida: tudo devolvido, como no Abandonado.
+        if (fim.Status == StatusEncerramento.Desistencia)
+            return AvaliadorTenis.AvaliarDesistencia(tipo, opcao, fim.SetsCasa, fim.SetsFora, fim.VencedorDesistencia);
+
         var (resultado, foraDeEscopo) = _avaliador.Avaliar(tipo, opcao, placar);
         return foraDeEscopo ? null : resultado;
     }

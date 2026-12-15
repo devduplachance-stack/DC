@@ -48,5 +48,6 @@ public sealed class OrquestradorDbContext : DbContext
         r.Property(x => x.JogoId).HasMaxLength(200);
         r.Property(x => x.Status).HasConversion<string>().HasMaxLength(20); // enum do Shared: grava o nome
         r.Ignore(x => x.ListaMercadosAnulados);
+        r.Property(x => x.VencedorDesistencia).HasMaxLength(10);
     }
 }

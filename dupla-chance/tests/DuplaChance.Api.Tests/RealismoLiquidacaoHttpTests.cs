@@ -150,4 +150,59 @@ public sealed class RealismoLiquidacaoHttpTests
         (await _api.Http(_api.TokenGerente).PostAsJsonAsync("/api/ingestao/encerrar", new { jogo = "for-cea", placarCasa = 0, placarFora = 0, status = "Talvez" }))
             .StatusCode.Should().Be(HttpStatusCode.BadRequest);
     }
+
+    [Fact]
+    public async Task Desistencia_no_tenis_paga_o_Vencedor_devolve_os_games_e_o_bilhete_explica()
+    {
+        // Jogo de tenis posto direto no book (aqui o simulador ao vivo esta desligado): atp-http-1.
+        var book = _api.Servicos.GetRequiredService<PriceBook>();
+        var agora = DateTimeOffset.UtcNow;
+        var jogo = new FixtureId("atp-http-1");
+        var fixture = new Fixture(jogo, "simulado:tennis_atp_finals", "Rafael Moreira", "Nikolai Varga",
+            agora.AddHours(2), FixtureStatus.Scheduled, Liga: "ATP Finals");
+        Market M(string tipo, string nome) => new(new MarketId($"{jogo.Value}:{tipo}"), jogo, tipo, nome, PriceState.Open);
+        var vencedor = M("vencedor_partida", "Vencedor");
+        var total = M("total_games_22.5", "Total de games 22.5");
+        var casa = new SelectionId($"{vencedor.Id.Value}:casa");
+        var mais = new SelectionId($"{total.Id.Value}:mais");
+        book.Atualizar(new LoteOdds([fixture], [vencedor, total],
+            [new Selection(casa, vencedor.Id, "Rafael Moreira"), new Selection(mais, total.Id, "Mais de 22.5 games")],
+            [new Price(casa, 1.80m, PriceState.Open, 1, agora), new Price(mais, 1.90m, PriceState.Open, 1, agora)]), agora);
+
+        var cliente = await _api.NovoClienteAsync();
+        await _api.CreditarAsync(cliente.ClienteId, 500m);
+        var idVencedor = await ApostarAsync(cliente, casa.Value, 100m);
+        var idTotal = await ApostarAsync(cliente, mais.Value, 100m);
+
+        // Validacao da rota: sem quem avanca, e fora do tenis, recusa.
+        var gerente = _api.Http(_api.TokenGerente);
+        (await gerente.PostAsJsonAsync("/api/ingestao/encerrar",
+            new { jogo = jogo.Value, placarCasa = 8, placarFora = 5, status = "Desistencia", setsCasa = 1, setsFora = 0 }))
+            .StatusCode.Should().Be(HttpStatusCode.BadRequest);
+        (await gerente.PostAsJsonAsync("/api/ingestao/encerrar",
+            new { jogo = "for-cea", placarCasa = 1, placarFora = 0, status = "Desistencia", vencedorDesistencia = "casa" }))
+            .StatusCode.Should().Be(HttpStatusCode.BadRequest);
+
+        // 6-4 e 2-1: Nikolai desiste, Rafael avanca.
+        await EncerrarAsync(new
+        {
+            jogo = jogo.Value, placarCasa = 8, placarFora = 5, status = "Desistencia",
+            setsCasa = 1, setsFora = 0, vencedorDesistencia = "casa",
+        });
+
+        var bv = await EsperarLiquidadoAsync(cliente, idVencedor);
+        bv.GetProperty("status").GetString().Should().Be("Ganho");
+        bv.GetProperty("valorPago").GetDecimal().Should().Be(180m);
+        bv.GetProperty("selecoes")[0].GetProperty("resultado").GetString().Should().Be("Won");
+        bv.GetProperty("selecoes")[0].GetProperty("encerramentoJogo").GetString().Should().Be("Desistencia");
+        var bt = await EsperarLiquidadoAsync(cliente, idTotal);
+        bt.GetProperty("status").GetString().Should().Be("Devolvido");
+        bt.GetProperty("valorPago").GetDecimal().Should().Be(100m);
+        bt.GetProperty("selecoes")[0].GetProperty("resultado").GetString().Should().Be("Void");
+        bt.GetProperty("selecoes")[0].GetProperty("encerramentoJogo").GetString().Should().Be("Desistencia");
+
+        (await _api.SaldoAsync(cliente.ClienteId)).Should().Be(300m + 180m + 100m);
+        var tipos = (await ExtratoAsync(cliente)).EnumerateArray().Select(l => l.GetProperty("tipo").GetString()).ToList();
+        tipos.Should().Contain("Premio").And.Contain("ApostaDevolvida");
+    }
 }

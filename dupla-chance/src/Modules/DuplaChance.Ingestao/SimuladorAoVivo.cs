@@ -34,6 +34,13 @@ public sealed class SimuladorAoVivoOpcoes
     /// (ver SimuladorAoVivo). Terminado um, entra outro (ids novos: o book nao reaproveita jogo encerrado).
     /// </summary>
     public bool Tenis { get; set; }
+
+    /// <summary>
+    /// Com Tenis: o PROXIMO jogo de tenis simulado (um so) termina por DESISTENCIA no meio do 2o set (1 set
+    /// completo): publica StatusEncerramento.Desistencia com os games jogados, o set completo e quem avanca
+    /// (quem liderava em games; o outro desiste). Os seguintes terminam normalmente. Para demonstrar a regra.
+    /// </summary>
+    public bool TenisDesistencia { get; set; }
 }
 
 /// <summary>
@@ -97,6 +104,22 @@ public sealed class MotorAoVivo
         public int GamesFora => Games.Count - GamesCasa;
         public int SetsCasa => Sets.Count(s => s.Casa > s.Fora);
         public int SetsFora => Sets.Count - SetsCasa;
+        /// <summary>Desistencia: quem avanca ("casa"/"fora"); Games e Sets param ali (Sets = so os completos).</summary>
+        public string? Avanca { get; init; }
+    }
+
+    /// <summary>
+    /// Corta a partida no meio do 2o set: o 1o set completo e de 1 ao (games do 2o set - 1) games do 2o.
+    /// Quem lidera em games ate ali avanca (empate: o mandante); o outro desiste.
+    /// </summary>
+    public static PartidaTenis ComDesistencia(PartidaTenis p, Random sorte)
+    {
+        var primeiro = p.Sets[0].Casa + p.Sets[0].Fora;
+        var segundo = p.Sets[1].Casa + p.Sets[1].Fora;
+        var corte = primeiro + sorte.Next(1, segundo); // 1..segundo-1 games no 2o set: nunca o completa
+        var games = p.Games.Take(corte).ToList();
+        var casa = games.Count(g => g);
+        return new PartidaTenis(games, [p.Sets[0]]) { Avanca = casa >= games.Count - casa ? "casa" : "fora" };
     }
 
     /// <summary>Lance que suspendeu os mercados; a reabertura desloca as odds de acordo.</summary>
@@ -115,6 +138,7 @@ public sealed class MotorAoVivo
     ];
 
     private int _tenisCriados;
+    private bool _desistenciaEmitida;
 
     /// <param name="aoEncerrar">Encerrador: recebe o fim de jogo com o placar (FonteResultados.Publicar).</param>
     public MotorAoVivo(PriceBook book, Random sorte, SimuladorAoVivoOpcoes opcoes, Action<JogoEncerrado>? aoEncerrar = null)
@@ -300,6 +324,11 @@ public sealed class MotorAoVivo
         var mc = new Random(_sorte.Next());
         var amostras = Enumerable.Range(0, 3000).Select(_ => SimularPartida(mc, forca)).ToList();
         var partida = SimularPartida(_sorte, forca);
+        if (_op.TenisDesistencia && !_desistenciaEmitida)
+        {
+            partida = ComDesistencia(partida, _sorte);
+            _desistenciaEmitida = true;
+        }
 
         var jogo = new Fixture(id, $"simulado:{SportKeyTenis}", casa, fora, agora, FixtureStatus.Live,
             Liga: LigasTheOddsApi.NomeTorneioAtp(SportKeyTenis));
@@ -474,10 +503,12 @@ public sealed class MotorAoVivo
         _encerrados.Add(jogo.Jogo.Id);
         _book.Atualizar(new LoteOdds([jogo.Jogo with { Status = FixtureStatus.Finished }], [], [], []), agora);
         _book.RemoverJogo(jogo.Jogo.Id);
-        // Tenis: o placar e a contagem de GAMES da partida inteira, com os sets (quem venceu).
+        // Tenis: o placar e a contagem de GAMES da partida inteira, com os sets (quem venceu). Desistencia:
+        // os games ate ali, os sets completos e quem avanca.
         _aoEncerrar?.Invoke(e.Tenis is { } t
-            ? new JogoEncerrado(jogo.Jogo.Id, t.GamesCasa, t.GamesFora, StatusEncerramento.Encerrado, EncerradoEm: agora,
-                SetsCasa: t.SetsCasa, SetsFora: t.SetsFora)
+            ? new JogoEncerrado(jogo.Jogo.Id, t.GamesCasa, t.GamesFora,
+                t.Avanca is null ? StatusEncerramento.Encerrado : StatusEncerramento.Desistencia, EncerradoEm: agora,
+                SetsCasa: t.SetsCasa, SetsFora: t.SetsFora, VencedorDesistencia: t.Avanca)
             : new JogoEncerrado(jogo.Jogo.Id, e.GolsCasa, e.GolsFora, StatusEncerramento.Encerrado, EncerradoEm: agora));
     }
 

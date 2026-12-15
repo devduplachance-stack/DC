@@ -104,8 +104,13 @@ public interface IAjusteOddsPort
     event Action? Alterado;
 }
 
-/// <summary>Como o jogo terminou. Cancelado/Abandonado: toda selecao do jogo e devolvida.</summary>
-public enum StatusEncerramento { Encerrado = 1, Cancelado = 2, Abandonado = 3 }
+/// <summary>
+/// Como o jogo terminou. Cancelado/Abandonado: toda selecao do jogo e devolvida. Desistencia (tenis:
+/// desistencia/W.O. com a partida em andamento; acrescimo): o Vencedor vai para o jogador que AVANCA
+/// (JogoEncerrado.VencedorDesistencia) se ao menos 1 set foi completado, senao e devolvido; os mercados
+/// de games (total/handicap) sao sempre devolvidos (a partida nao completou a duracao natural).
+/// </summary>
+public enum StatusEncerramento { Encerrado = 1, Cancelado = 2, Abandonado = 3, Desistencia = 4 }
 
 /// <summary>
 /// Fim de jogo com o placar final: gols no futebol, pontos nos esportes sem empate (NBA/NFL).
@@ -118,6 +123,10 @@ public enum StatusEncerramento { Encerrado = 1, Cancelado = 2, Abandonado = 3 }
 /// games (7-6 0-6 7-6 = 14 x 18 games, e vence quem fez 14). Null nos outros esportes. (Acrescimo.)
 /// </param>
 /// <param name="SetsFora">Tenis: sets vencidos pelo visitante. Null nos outros esportes.</param>
+/// <param name="VencedorDesistencia">
+/// Tenis, so com Status Desistencia: quem AVANCA ("casa" ou "fora"; o outro desistiu). Nesse caso os sets
+/// sao os COMPLETOS ate a desistencia e o placar, os games jogados ate ali. Null nos demais. (Acrescimo.)
+/// </param>
 /// <param name="EncerradoEm">Quando o jogo terminou, se a fonte informar.</param>
 public sealed record JogoEncerrado(
     FixtureId JogoId,
@@ -127,7 +136,8 @@ public sealed record JogoEncerrado(
     IReadOnlyCollection<MarketId>? MercadosAnulados = null,
     DateTimeOffset? EncerradoEm = null,
     int? SetsCasa = null,
-    int? SetsFora = null);
+    int? SetsFora = null,
+    string? VencedorDesistencia = null);
 
 /// <summary>
 /// Fonte de resultados (fim de jogo), implementada pela Ingestao: hoje o encerrador do simulador ao

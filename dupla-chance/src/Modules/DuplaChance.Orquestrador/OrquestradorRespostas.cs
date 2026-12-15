@@ -40,13 +40,16 @@ public sealed record BilheteResposta(
 /// Selecao do bilhete, autossuficiente: nomes, mercado, rotulo e linha congelados no aceite (null em
 /// bilhete antigo que o book ja nao tinha). Resultado (Won, Lost, Void, HalfWon ou HalfLost) e o placar
 /// final: null enquanto o jogo nao terminou. AguardandoManual: o jogo terminou mas o mercado nao e
-/// liquidavel automaticamente; o gerente resolve na liquidacao manual.
+/// liquidavel automaticamente; o gerente resolve na liquidacao manual. EncerramentoJogo: como o jogo da
+/// selecao terminou quando NAO foi o fim normal (Cancelado, Abandonado ou Desistencia), para a tela
+/// explicar o desfecho (ex.: games devolvidos por desistencia); null no fim normal ou em aberto.
 /// </summary>
 public sealed record BilheteSelecaoResposta(
     string Selecao, string Mercado, string Jogo, decimal Odd,
     string? Resultado = null, int? PlacarCasa = null, int? PlacarFora = null,
     string? Mandante = null, string? Visitante = null, string? Competicao = null,
-    string? NomeMercado = null, string? RotuloSelecao = null, decimal? Linha = null, bool AguardandoManual = false);
+    string? NomeMercado = null, string? RotuloSelecao = null, decimal? Linha = null, bool AguardandoManual = false,
+    string? EncerramentoJogo = null);
 
 /// <summary>Estado do bilhete depois da liquidacao. Liquidou = false quando ja estava liquidado.</summary>
 public sealed record LiquidacaoResposta(

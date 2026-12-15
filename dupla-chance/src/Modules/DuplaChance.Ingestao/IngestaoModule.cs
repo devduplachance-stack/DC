@@ -282,11 +282,24 @@ public sealed class IngestaoModule : IModule
                     return TypedResults.BadRequest("informe jogo e placar (nao negativo)");
                 var status = StatusEncerramento.Encerrado;
                 if (req.Status is { Length: > 0 } texto && (!Enum.TryParse(texto, ignoreCase: true, out status) || !Enum.IsDefined(status)))
-                    return TypedResults.BadRequest("status invalido (use Encerrado, Cancelado ou Abandonado)");
+                    return TypedResults.BadRequest("status invalido (use Encerrado, Cancelado, Abandonado ou Desistencia)");
+
+                var jogo = new FixtureId(req.Jogo);
+                var noBook = book.Listar().FirstOrDefault(j => j.Jogo.Id == jogo);
+                // Desistencia: so tenis, com quem AVANCA (casa/fora); sets = os completos ate a desistencia.
+                var avanca = req.VencedorDesistencia?.Trim().ToLowerInvariant();
+                if (status == StatusEncerramento.Desistencia)
+                {
+                    if (avanca is not ("casa" or "fora"))
+                        return TypedResults.BadRequest("desistencia: informe vencedorDesistencia (casa ou fora: quem avanca)");
+                    if (noBook is not null && Esportes.DoJogo(noBook.Jogo) != Esportes.Tenis)
+                        return TypedResults.BadRequest("desistencia so existe no tenis");
+                }
+                else if (avanca is not null)
+                    return TypedResults.BadRequest("vencedorDesistencia so vale com status Desistencia");
 
                 var agora = relogio.GetUtcNow();
-                var jogo = new FixtureId(req.Jogo);
-                if (book.Listar().FirstOrDefault(j => j.Jogo.Id == jogo) is { } noBook)
+                if (noBook is not null)
                 {
                     book.Atualizar(new LoteOdds([noBook.Jogo with
                     {
@@ -295,7 +308,7 @@ public sealed class IngestaoModule : IModule
                 }
                 book.RemoverJogo(jogo); // marca encerrado mesmo fora do book: o feed nao o traz de volta
                 resultados.Publicar(new JogoEncerrado(jogo, req.PlacarCasa, req.PlacarFora, status,
-                    req.MercadosAnulados?.Select(m => new MarketId(m)).ToList(), agora, req.SetsCasa, req.SetsFora));
+                    req.MercadosAnulados?.Select(m => new MarketId(m)).ToList(), agora, req.SetsCasa, req.SetsFora, avanca));
                 return TypedResults.Ok();
             })
                 .RequireAuthorization(new AuthorizeAttribute { Roles = Perfis.Gestao })
@@ -321,9 +334,10 @@ public sealed class IngestaoModule : IModule
 public sealed record SimularMudancaRequest(string? Selecao, string? Mercado, decimal? Odd, bool? MercadoAberto);
 
 /// <summary>
-/// Corpo do POST /api/ingestao/encerrar (dev). Status: Encerrado (padrao), Cancelado ou Abandonado. Tenis:
-/// placar = games de cada jogador e SetsCasa/SetsFora = sets (quem venceu a partida).
+/// Corpo do POST /api/ingestao/encerrar (dev). Status: Encerrado (padrao), Cancelado, Abandonado ou
+/// Desistencia (so tenis). Tenis: placar = games de cada jogador e SetsCasa/SetsFora = sets (quem venceu a
+/// partida). Desistencia: sets = os COMPLETOS ate ela e VencedorDesistencia = quem avanca ("casa"/"fora").
 /// </summary>
 public sealed record EncerrarJogoRequest(
     string Jogo, int PlacarCasa, int PlacarFora, string? Status = null, List<string>? MercadosAnulados = null,
-    int? SetsCasa = null, int? SetsFora = null);
+    int? SetsCasa = null, int? SetsFora = null, string? VencedorDesistencia = null);

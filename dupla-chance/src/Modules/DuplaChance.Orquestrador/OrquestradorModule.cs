@@ -106,7 +106,14 @@ public sealed class OrquestradorModule : IModule
                 consulta = consulta.Where(b => b.Status == filtro);
             }
 
-            return TypedResults.Ok(consulta.ToList().OrderBy(b => b.CriadoEm).Select(b => new BilheteResposta(
+            var bilhetes = consulta.ToList();
+            // Fim fora do normal (Cancelado/Abandonado/Desistencia) dos jogos destes bilhetes: explica o desfecho.
+            var jogos = bilhetes.SelectMany(b => b.Selecoes.Select(s => s.FixtureId)).Distinct().ToList();
+            var encerramentos = db.ResultadosJogo.AsNoTracking()
+                .Where(r => jogos.Contains(r.JogoId) && r.Status != StatusEncerramento.Encerrado)
+                .Select(r => new { r.JogoId, r.Status }).ToList()
+                .ToDictionary(r => r.JogoId, r => r.Status.ToString());
+            return TypedResults.Ok(bilhetes.OrderBy(b => b.CriadoEm).Select(b => new BilheteResposta(
                 b.Id,
                 b.ClientId,
                 b.Tipo.ToString(),
@@ -119,7 +126,8 @@ public sealed class OrquestradorModule : IModule
                 b.LiquidadoEm,
                 b.Selecoes.Select(s => new BilheteSelecaoResposta(
                     s.SelectionId, s.MarketId, s.FixtureId, s.Odd, s.Resultado?.ToString(), s.PlacarCasa, s.PlacarFora,
-                    s.Mandante, s.Visitante, s.Competicao, s.NomeMercado, s.RotuloSelecao, s.Linha, s.AguardandoManual)).ToList(),
+                    s.Mandante, s.Visitante, s.Competicao, s.NomeMercado, s.RotuloSelecao, s.Linha, s.AguardandoManual,
+                    s.Resultado is null ? null : encerramentos.GetValueOrDefault(s.FixtureId))).ToList(),
                 b.ValorPago))
                 .ToList());
         })

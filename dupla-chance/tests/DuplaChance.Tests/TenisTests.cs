@@ -406,6 +406,194 @@ public sealed class TenisTests : IAsyncLifetime, IDisposable
         Bilhete(mais).Status.Should().Be(StatusBilhete.Ganho); // 58 games: acima de qualquer linha simulada
     }
 
+    // ---------- desistencia / W.O. ----------
+
+    [Theory]
+    // tipo, opcao, sets completos (casa, fora), quem avanca -> resultado
+    [InlineData("vencedor_partida", "casa", 1, 0, "casa", SettlementResult.Won)]
+    [InlineData("vencedor_partida", "fora", 1, 0, "casa", SettlementResult.Lost)]
+    [InlineData("vencedor_partida", "fora", 1, 0, "fora", SettlementResult.Won)]  // vale quem avanca, nao o placar de sets
+    [InlineData("vencedor_partida", "casa", 1, 1, "fora", SettlementResult.Lost)]
+    [InlineData("vencedor_partida", "casa", 0, 0, "casa", SettlementResult.Void)]  // nenhum set completo
+    [InlineData("total_games_22.5", "mais", 1, 0, "casa", SettlementResult.Void)]
+    [InlineData("total_games_22.25", "menos", 1, 1, "fora", SettlementResult.Void)]
+    [InlineData("handicap_games_-1.5", "casa", 1, 0, "casa", SettlementResult.Void)]
+    [InlineData("handicap_games_+2.75", "fora", 0, 0, "fora", SettlementResult.Void)]
+    public void Desistencia_Vencedor_para_quem_avanca_com_1_set_e_games_sempre_devolvidos(
+        string tipo, string opcao, int sc, int sf, string avanca, SettlementResult esperado)
+    {
+        var r = AvaliadorTenis.AvaliarDesistencia(tipo, opcao, sc, sf, avanca)!;
+        r.Resultado.Should().Be(esperado);
+        r.FatorDevolucao.Should().Be(esperado == SettlementResult.Void ? 1m : 0m);
+    }
+
+    [Fact]
+    public void Desistencia_sem_o_lado_que_avanca_deixa_o_Vencedor_na_manual()
+        => AvaliadorTenis.AvaliarDesistencia("vencedor_partida", "casa", 1, 0, null).Should().BeNull();
+
+    /// <summary>Jogo de tenis simulado ao vivo (sem encerrar sozinho); devolve o id e o tipo do total de games.</summary>
+    private (string Jogo, string Total, string Handicap) JogoDeTenis()
+    {
+        new MotorAoVivo(_book, new Random(5), new SimuladorAoVivoOpcoes
+        {
+            Tenis = true, Jogos = 1, DuracaoMinSegundos = 100_000, DuracaoMaxSegundos = 100_000,
+        }).Passo(_relogio.Agora);
+        var jogo = _book.Listar().Single(j => j.Jogo.Id.Value.StartsWith(MotorAoVivo.PrefixoJogoTenis)).Jogo.Id.Value;
+        var handicap = _book.Listar().Single(j => j.Jogo.Id.Value == jogo).Mercados.First(m => m.Mercado.Tipo.StartsWith("handicap_games_"));
+        return (jogo, Mercado(jogo, "total_games_").Mercado.Tipo, handicap.Mercado.Tipo);
+    }
+
+    private Money ResultadoCliente() => new BilheteConsulta(_bancoBilhetes.Db)
+        .ResultadoLiquidado(_cliente, _relogio.Agora.AddDays(-1), _relogio.Agora.AddDays(1));
+
+    private Money ResultadoCasa() => new BilheteConsulta(_bancoBilhetes.Db)
+        .ResultadoCasa(_relogio.Agora.AddDays(-1), _relogio.Agora.AddDays(1), _cliente);
+
+    private List<LedgerType> Creditos() => _bancoCarteira.Db.Lancamentos
+        .Where(x => x.ClientId == _cliente.Value && x.Valor > 0 && x.Tipo != LedgerType.CreditoLiberado)
+        .OrderBy(x => x.Id).Select(x => x.Tipo).ToList();
+
+    private LiquidacaoJogoResultado Desistir(string jogo, int gc, int gf, int sc, int sf, string avanca)
+        => _liquidacao.LiquidarJogo(new JogoEncerrado(new FixtureId(jogo), gc, gf, StatusEncerramento.Desistencia,
+            SetsCasa: sc, SetsFora: sf, VencedorDesistencia: avanca), _relogio.Agora);
+
+    [Fact]
+    public void Desistencia_com_1_set_completo_paga_o_Vencedor_de_quem_avanca_e_devolve_os_games()
+    {
+        var (jogo, total, handicap) = JogoDeTenis();
+        var vencedorCasa = Apostar(100m, $"{jogo}:vencedor_partida:casa");
+        var vencedorFora = Apostar(100m, $"{jogo}:vencedor_partida:fora");
+        var mais = Apostar(100m, $"{jogo}:{total}:mais");
+        var hcp = Apostar(100m, $"{jogo}:{handicap}:casa");
+        Saldo().Should().Be(100m);
+        var oddCasa = Bilhete(vencedorCasa).Selecoes.Single().Odd;
+
+        // 6-4 e 2-1 no 2o set: o visitante desiste, o mandante avanca.
+        var r = Desistir(jogo, 8, 5, 1, 0, "casa");
+
+        r.BilhetesLiquidados.Should().HaveCount(4);
+        Bilhete(vencedorCasa).Status.Should().Be(StatusBilhete.Ganho);
+        Bilhete(vencedorCasa).ValorPago.Should().Be(Math.Round(100m * oddCasa, 2));
+        Bilhete(vencedorFora).Status.Should().Be(StatusBilhete.Perdido);
+        foreach (var id in new[] { mais, hcp })
+        {
+            var b = Bilhete(id);
+            b.Status.Should().Be(StatusBilhete.Devolvido);
+            b.ValorPago.Should().Be(100m);
+            b.Selecoes.Single().Resultado.Should().Be(SettlementResult.Void);
+        }
+
+        // Carteira: 100 + premio do Vencedor + 2 stakes devolvidos. GGR: so o Vencedor mexe (os games zeram).
+        var premio = Math.Round(100m * oddCasa, 2);
+        Saldo().Should().Be(100m + premio + 200m);
+        Creditos().Should().BeEquivalentTo([LedgerType.Premio, LedgerType.ApostaDevolvida, LedgerType.ApostaDevolvida]);
+        ResultadoCliente().Should().Be(new Money(premio - 100m - 100m)); // +ganho do casa, -100 do fora
+        ResultadoCasa().Should().Be(new Money(200m - premio));
+    }
+
+    [Fact]
+    public void Desistencia_sem_set_completo_devolve_tambem_o_Vencedor()
+    {
+        var (jogo, total, _) = JogoDeTenis();
+        var vencedor = Apostar(100m, $"{jogo}:vencedor_partida:fora");
+        var mais = Apostar(100m, $"{jogo}:{total}:mais");
+
+        Desistir(jogo, 3, 2, 0, 0, "fora"); // 3-2 no 1o set
+
+        foreach (var id in new[] { vencedor, mais })
+        {
+            Bilhete(id).Status.Should().Be(StatusBilhete.Devolvido);
+            Bilhete(id).ValorPago.Should().Be(100m);
+        }
+        Saldo().Should().Be(500m);
+        Creditos().Should().Equal(LedgerType.ApostaDevolvida, LedgerType.ApostaDevolvida);
+        ResultadoCliente().Should().Be(Money.Zero);
+        ResultadoCasa().Should().Be(Money.Zero);
+    }
+
+    [Fact]
+    public void Desistencia_gravada_reconcilia_com_quem_avanca()
+    {
+        var (jogo, _, _) = JogoDeTenis();
+        var vencedor = Apostar(100m, $"{jogo}:vencedor_partida:fora");
+
+        // So o registro (o evento em memoria "se perdeu"): a reconciliacao liquida pelo que foi gravado.
+        _liquidacao.RegistrarResultado(new JogoEncerrado(new FixtureId(jogo), 6, 9, StatusEncerramento.Desistencia,
+            SetsCasa: 0, SetsFora: 1, VencedorDesistencia: "fora"), _relogio.Agora);
+        _liquidacao.Reconciliar(_relogio.Agora);
+
+        Bilhete(vencedor).Status.Should().Be(StatusBilhete.Ganho);
+        _bancoBilhetes.Db.ResultadosJogo.AsNoTracking().Single(x => x.JogoId == jogo)
+            .Should().Match<ResultadoJogo>(x => x.Status == StatusEncerramento.Desistencia && x.VencedorDesistencia == "fora");
+    }
+
+    [Theory]
+    [InlineData(StatusEncerramento.Cancelado)]
+    [InlineData(StatusEncerramento.Abandonado)]
+    public void Regressao_futebol_cancelado_ou_abandonado_continua_anulando_tudo(StatusEncerramento status)
+    {
+        var ids = new[] { "fla-cor:1x2:casa", "fla-cor:total_gols_2.5:mais", "fla-cor:dupla_chance:1x" }
+            .Select(sel => Apostar(100m, sel)).ToList();
+
+        _liquidacao.LiquidarJogo(new JogoEncerrado(new FixtureId("fla-cor"), 3, 0, status), _relogio.Agora);
+
+        ids.Should().OnlyContain(id => Bilhete(id).Status == StatusBilhete.Devolvido && Bilhete(id).ValorPago == 100m);
+        Saldo().Should().Be(500m);
+        ResultadoCasa().Should().Be(Money.Zero);
+    }
+
+    [Fact]
+    public void Tenis_abandonado_continua_anulando_tudo_inclusive_o_Vencedor()
+    {
+        var (jogo, total, _) = JogoDeTenis();
+        var vencedor = Apostar(100m, $"{jogo}:vencedor_partida:casa");
+        var mais = Apostar(100m, $"{jogo}:{total}:mais");
+
+        _liquidacao.LiquidarJogo(new JogoEncerrado(new FixtureId(jogo), 8, 5, StatusEncerramento.Abandonado,
+            SetsCasa: 1, SetsFora: 0), _relogio.Agora);
+
+        Bilhete(vencedor).Status.Should().Be(StatusBilhete.Devolvido);
+        Bilhete(mais).Status.Should().Be(StatusBilhete.Devolvido);
+    }
+
+    [Fact]
+    public void Simulador_emite_um_jogo_de_tenis_por_desistencia_no_2o_set_e_o_seguinte_normal()
+    {
+        var fins = new List<JogoEncerrado>();
+        var motor = new MotorAoVivo(_book, new Random(21), new SimuladorAoVivoOpcoes
+        {
+            Tenis = true, TenisDesistencia = true, Jogos = 1, DuracaoMinSegundos = 30, DuracaoMaxSegundos = 30,
+            EventoMinSegundos = 5, EventoMaxSegundos = 5, SuspensaoMinSegundos = 2, SuspensaoMaxSegundos = 2,
+        }, fins.Add);
+        var inicio = _relogio.Agora;
+        for (var t = 0; t <= 200 && fins.Count(f => f.JogoId.Value.StartsWith("atp-")) < 2; t++)
+            motor.Passo(inicio.AddSeconds(t));
+
+        var tenis = fins.Where(f => f.JogoId.Value.StartsWith(MotorAoVivo.PrefixoJogoTenis)).ToList();
+        tenis.Should().HaveCount(2);
+        var w = tenis[0];
+        w.Status.Should().Be(StatusEncerramento.Desistencia);
+        (w.SetsCasa + w.SetsFora).Should().Be(1); // um set completo, o 2o em andamento
+        w.VencedorDesistencia.Should().BeOneOf("casa", "fora");
+        (w.PlacarCasa + w.PlacarFora).Should().BeInRange(7, 24);
+        tenis[1].Status.Should().Be(StatusEncerramento.Encerrado);
+        tenis[1].VencedorDesistencia.Should().BeNull();
+        new[] { tenis[1].SetsCasa, tenis[1].SetsFora }.Max().Should().Be(2);
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(3)]
+    public void Corte_da_desistencia_tem_1_set_completo_e_avanca_quem_lidera_em_games(int semente)
+    {
+        var p = MotorAoVivo.ComDesistencia(MotorAoVivo.SimularPartida(new Random(semente), 0.5), new Random(semente));
+
+        p.Sets.Should().HaveCount(1);
+        p.Games.Count.Should().BeGreaterThan(p.Sets[0].Casa + p.Sets[0].Fora);
+        p.Avanca.Should().Be(p.GamesCasa >= p.GamesFora ? "casa" : "fora");
+    }
+
     // ---------- escudos ----------
 
     [Fact]

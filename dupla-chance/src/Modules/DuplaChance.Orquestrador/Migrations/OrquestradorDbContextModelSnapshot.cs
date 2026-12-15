@@ -185,6 +185,10 @@ namespace DuplaChance.Orquestrador.Migrations
                         .HasMaxLength(20)
                         .HasColumnType("character varying(20)");
 
+                    b.Property<string>("VencedorDesistencia")
+                        .HasMaxLength(10)
+                        .HasColumnType("character varying(10)");
+
                     b.HasKey("JogoId");
 
                     b.ToTable("resultado_jogo", (string)null);

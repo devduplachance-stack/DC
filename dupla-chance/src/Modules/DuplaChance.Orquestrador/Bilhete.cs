@@ -251,8 +251,9 @@ public sealed class ResultadoJogo
 
     public ResultadoJogo(string jogoId, int placarCasa, int placarFora, StatusEncerramento status,
         IEnumerable<string>? mercadosAnulados, DateTimeOffset encerradoEm, DateTimeOffset registradoEm,
-        int? setsCasa = null, int? setsFora = null)
+        int? setsCasa = null, int? setsFora = null, string? vencedorDesistencia = null)
     {
+        VencedorDesistencia = vencedorDesistencia;
         SetsCasa = setsCasa;
         SetsFora = setsFora;
         JogoId = jogoId;
@@ -270,6 +271,8 @@ public sealed class ResultadoJogo
     /// <summary>Tenis: sets de cada jogador (o placar acima e em games). Null nos outros esportes.</summary>
     public int? SetsCasa { get; private set; }
     public int? SetsFora { get; private set; }
+    /// <summary>Tenis, Status Desistencia: quem avanca ("casa"/"fora"). Null nos demais.</summary>
+    public string? VencedorDesistencia { get; private set; }
     public StatusEncerramento Status { get; private set; }
     /// <summary>Mercados anulados pela fonte, um por linha (null = nenhum).</summary>
     public string? MercadosAnulados { get; private set; }

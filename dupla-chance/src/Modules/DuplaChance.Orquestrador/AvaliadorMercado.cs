@@ -255,6 +255,23 @@ public sealed class AvaliadorTenis : IAvaliadorMercado
     public const string PrefixoTotal = "total_games_";
     public const string PrefixoHandicap = "handicap_games_";
 
+    /// <summary>
+    /// Desistencia/W.O. no tenis (StatusEncerramento.Desistencia). Vencedor: para quem avanca, desde que ao
+    /// menos 1 set tenha sido completado; sem set completo, devolvido. Total/Handicap de games (e qualquer
+    /// outro mercado): devolvidos, a partida nao completou a duracao natural. Null = Vencedor sem o lado
+    /// que avanca (dado incompleto): fica para a liquidacao manual.
+    /// </summary>
+    public static ResultadoSelecao? AvaliarDesistencia(string tipo, string opcao, int? setsCasa, int? setsFora, string? avanca)
+    {
+        if (tipo != TipoVencedor)
+            return ResultadoSelecao.Devolvida;
+        if ((setsCasa ?? 0) + (setsFora ?? 0) < 1)
+            return ResultadoSelecao.Devolvida;
+        if (avanca is not ("casa" or "fora") || opcao is not ("casa" or "fora"))
+            return null;
+        return ResultadoSelecao.De(opcao == avanca);
+    }
+
     public ResultadoSelecao? Avaliar(string tipo, string opcao, PlacarFinal p)
     {
         if (tipo.StartsWith(PrefixoTotal, StringComparison.Ordinal))
