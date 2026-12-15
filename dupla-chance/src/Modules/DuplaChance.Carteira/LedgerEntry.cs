@@ -14,7 +14,8 @@ public enum LedgerType
     Estorno = 4,            // + ou - reapuracao ou correcao de resultado
     AjusteGerente = 5,      // + ou - correcao manual registrada, com motivo
     ZeragemFechamento = 6,  // - zera o saldo restante no fechamento semanal
-    ApostaDevolvida = 7     // + aposta anulada/push (ou a parte devolvida de linha de quarto): o stake volta
+    ApostaDevolvida = 7,    // + SO void integral (jogo anulado, push total): o stake inteiro volta
+    Liquidacao = 8          // + retorno parcial sem ser void integral (ex.: meia-derrota): volta uma fracao do stake
 }
 
 /// <summary>

@@ -29,7 +29,7 @@ public sealed class TravasEscudo
 
 /// <summary>
 /// Quem pode virar escudo: os times do price book (o nome original, com acento, e a liga para
-/// desempatar na origem) e os times com override na origem. Chave fora disso responde 404 sem tocar
+/// desempatar na origem) e os times com override na origem. Jogadores de tenis nunca. Chave fora disso responde 404 sem tocar
 /// cache nem origem: ninguem enche o banco nem martela a origem com slugs inventados.
 /// </summary>
 public interface ICatalogoTimes
@@ -64,6 +64,9 @@ public sealed class CatalogoTimesDoBook : ICatalogoTimes
     {
         foreach (var j in _book.Listar())
         {
+            // Tenis: jogadores, nao times. Nunca vira escudo (nem toca cache/origem): 404.
+            if (Esportes.SemEscudo(Esportes.DoJogo(j.Jogo)))
+                continue;
             if (SlugEscudo.Slug(j.Jogo.Mandante) == chave) return (j.Jogo.Mandante, j.Jogo.Liga);
             if (SlugEscudo.Slug(j.Jogo.Visitante) == chave) return (j.Jogo.Visitante, j.Jogo.Liga);
         }

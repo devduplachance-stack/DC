@@ -22,6 +22,15 @@ public sealed record LiquidacaoResultado(
 public sealed record LiquidacaoJogoResultado(
     FixtureId Jogo, int SelecoesApuradas, IReadOnlyList<LiquidacaoResultado> BilhetesLiquidados);
 
+/// <summary>Tipo do credito do retorno no livro-caixa (ver LiquidacaoService.TipoCredito).</summary>
+public enum CreditoLiquidacao
+{
+    Nenhum,
+    Premio,     // LedgerType.Premio, "Premio"
+    Parcial,    // LedgerType.Liquidacao, "Liquidacao"
+    Devolucao,  // LedgerType.ApostaDevolvida, "Aposta devolvida"
+}
+
 /// <summary>
 /// Serializa as liquidacoes (singleton). Uma de cada vez, nao so por jogo: uma multipla tem pernas em
 /// jogos diferentes, e dois fins de jogo simultaneos sobre o mesmo bilhete poderiam ler as pernas antes
@@ -149,7 +158,8 @@ public sealed class LiquidacaoService
             return gravado;
         }
         var novo = new ResultadoJogo(fim.JogoId.Value, fim.PlacarCasa, fim.PlacarFora, fim.Status,
-            fim.MercadosAnulados?.Select(m => m.Value), (fim.EncerradoEm ?? agora).ToUniversalTime(), agora);
+            fim.MercadosAnulados?.Select(m => m.Value), (fim.EncerradoEm ?? agora).ToUniversalTime(), agora,
+            fim.SetsCasa, fim.SetsFora);
         _db.ResultadosJogo.Add(novo);
         try
         {
@@ -178,7 +188,7 @@ public sealed class LiquidacaoService
         {
             _log.LogWarning("Reconciliacao: jogo {Jogo} encerrado com selecao ainda pendente; liquidando", r.JogoId);
             feitos.Add(LiquidarJogo(new JogoEncerrado(new FixtureId(r.JogoId), r.PlacarCasa, r.PlacarFora, r.Status,
-                r.ListaMercadosAnulados.Select(m => new MarketId(m)).ToList(), r.EncerradoEm), agora));
+                r.ListaMercadosAnulados.Select(m => new MarketId(m)).ToList(), r.EncerradoEm, r.SetsCasa, r.SetsFora), agora));
         }
         return feitos;
     }
@@ -200,9 +210,10 @@ public sealed class LiquidacaoService
             agora = agora.ToUniversalTime();
             var gravado = RegistrarResultadoSemTrava(fim, agora);
             fim = new JogoEncerrado(fim.JogoId, gravado.PlacarCasa, gravado.PlacarFora, gravado.Status,
-                gravado.ListaMercadosAnulados.Select(m => new MarketId(m)).ToList(), gravado.EncerradoEm);
+                gravado.ListaMercadosAnulados.Select(m => new MarketId(m)).ToList(), gravado.EncerradoEm,
+                gravado.SetsCasa, gravado.SetsFora);
             var jogo = fim.JogoId.Value;
-            var placar = new PlacarFinal(fim.PlacarCasa, fim.PlacarFora);
+            var placar = new PlacarFinal(fim.PlacarCasa, fim.PlacarFora, fim.SetsCasa, fim.SetsFora);
             var anulados = (fim.MercadosAnulados ?? []).Select(m => m.Value).ToHashSet(StringComparer.Ordinal);
             var jogoAnulado = fim.Status is StatusEncerramento.Cancelado or StatusEncerramento.Abandonado;
 
@@ -245,6 +256,7 @@ public sealed class LiquidacaoService
                 {
                     ["jogo"] = jogo,
                     ["placar"] = $"{placar.Casa}-{placar.Fora}",
+                    ["sets"] = placar.SetsCasa is { } sc && placar.SetsFora is { } sf ? $"{sc}-{sf}" : null, // tenis
                     ["statusJogo"] = fim.Status.ToString(),
                     ["selecoes"] = string.Join(", ", bilhete.Selecoes.Select(s => $"{s.SelectionId}={s.Resultado?.ToString() ?? "Pendente"}")),
                 });
@@ -253,7 +265,10 @@ public sealed class LiquidacaoService
 
             _log.LogInformation(
                 "Fim de jogo {Jogo} {Placar} ({Status}): {Apuradas} selecoes apuradas, {Liquidados} bilhetes liquidados",
-                jogo, placar, fim.Status, apuradas, liquidados.Count);
+                jogo, fim.SetsCasa is { } setsC && fim.SetsFora is { } setsF
+                    ? $"{fim.PlacarCasa}-{fim.PlacarFora} games, sets {setsC}-{setsF}" // tenis
+                    : $"{fim.PlacarCasa}-{fim.PlacarFora}",
+                fim.Status, apuradas, liquidados.Count);
             return new LiquidacaoJogoResultado(fim.JogoId, apuradas, liquidados);
         }
         finally
@@ -297,15 +312,46 @@ public sealed class LiquidacaoService
     {
         // O mesmo "agora" carimba o lancamento (CriadoEm) e o bilhete (LiquidadoEm): os dois caem na
         // mesma semana do fechamento, mesmo numa liquidacao retroativa.
-        // Retorno > stake = premio; retorno <= stake (anulada, push, meia-derrota) = aposta devolvida.
-        // A chave e a mesma nos dois casos: um bilhete tem um retorno so, por qualquer caminho.
+        // Tipo do credito no extrato (TipoCredito). A chave e a mesma em todos: um bilhete tem um retorno
+        // so, por qualquer caminho.
         var cliente = new ClientId(bilhete.ClientId);
-        if (valorPago > bilhete.Valor)
-            _carteira.CreditarPremio(cliente, new Money(valorPago), $"premio:{bilhete.Id}", agora);
-        else if (valorPago > 0m)
-            _carteira.CreditarDevolucao(cliente, new Money(valorPago), $"premio:{bilhete.Id}", agora);
+        var chave = $"premio:{bilhete.Id}";
+        switch (TipoCredito(valorPago, bilhete.Valor, bilhete.Selecoes.Select(s => s.Resultado)))
+        {
+            case CreditoLiquidacao.Premio:
+                _carteira.CreditarPremio(cliente, new Money(valorPago), chave, agora);
+                break;
+            case CreditoLiquidacao.Parcial:
+                _carteira.CreditarLiquidacao(cliente, new Money(valorPago), chave, agora);
+                break;
+            case CreditoLiquidacao.Devolucao:
+                _carteira.CreditarDevolucao(cliente, new Money(valorPago), chave, agora);
+                break;
+        }
         bilhete.Liquidar(status, valorPago, agora);
         _db.SaveChanges();
+    }
+
+    /// <summary>
+    /// Como o retorno entra no extrato, pelo RETORNO contra o STAKE:
+    /// <list type="bullet">
+    /// <item>retorno = 0 (perdido): nenhum credito, so o debito "Aposta" do aceite;</item>
+    /// <item>retorno &gt; stake: Premio (vitoria cheia, meio ganho, multipla com perna anulada e o resto ganho);</item>
+    /// <item>0 &lt; retorno &lt; stake: Parcial ("Liquidacao"), ex.: meia-derrota de linha de quarto;</item>
+    /// <item>retorno = stake com TODAS as pernas anuladas: Devolucao ("Aposta devolvida"), o void puro.</item>
+    /// </list>
+    /// Retorno = stake NAO implica void: numa multipla, perna ganha a 2.00 x perna meio perdida (x0.5) volta
+    /// exatamente o stake. Sem void puro, esse empate cai em Parcial, nunca em "Aposta devolvida".
+    /// </summary>
+    public static CreditoLiquidacao TipoCredito(decimal valorPago, decimal stake, IEnumerable<SettlementResult?> pernas)
+    {
+        if (valorPago <= 0m)
+            return CreditoLiquidacao.Nenhum;
+        if (valorPago > stake)
+            return CreditoLiquidacao.Premio;
+        if (valorPago == stake && pernas.All(r => r == SettlementResult.Void))
+            return CreditoLiquidacao.Devolucao;
+        return CreditoLiquidacao.Parcial;
     }
 
     private void Auditar(Bilhete bilhete, Ator ator, DateTimeOffset em, Dictionary<string, string?> detalhes)

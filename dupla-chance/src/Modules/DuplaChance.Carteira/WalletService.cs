@@ -48,6 +48,9 @@ public sealed class WalletService : IWalletService
     public void CreditarDevolucao(ClientId cliente, Money valor, string idempotencyKey, DateTimeOffset liquidadoEm)
         => Lancar(cliente, LedgerType.ApostaDevolvida, +Positivo(valor), idempotencyKey, liquidadoEm);
 
+    public void CreditarLiquidacao(ClientId cliente, Money valor, string idempotencyKey, DateTimeOffset liquidadoEm)
+        => Lancar(cliente, LedgerType.Liquidacao, +Positivo(valor), idempotencyKey, liquidadoEm);
+
     private static decimal Positivo(Money valor)
         => valor.Amount > 0m
             ? valor.Amount

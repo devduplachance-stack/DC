@@ -263,6 +263,23 @@ public sealed class AvaliadorMercadoTests
             .Should().Be((status, (decimal)pago));
 
     [Fact]
+    public void Devolvido_so_no_void_puro_e_o_empate_apurado_e_ganho()
+    {
+        // void puro: todas anuladas
+        CalculoRetorno.Calcular(10m, [(1.85m, ResultadoSelecao.Devolvida), (2.10m, ResultadoSelecao.Devolvida)])
+            .Should().Be((StatusBilhete.Devolvido, 10m));
+        // empate apurado: ganha a 2.00 (x2) x meia-derrota (x0.5) = stake, sem nenhuma perna anulada
+        CalculoRetorno.Calcular(10m, [(2.00m, ResultadoSelecao.Ganha), (1.90m, ResultadoSelecao.MeioPerdida)])
+            .Should().Be((StatusBilhete.Ganho, 10m));
+        // meio ganho a 3.00 (x2) x meio perdido (x0.5) = stake
+        CalculoRetorno.Calcular(10m, [(3.00m, ResultadoSelecao.MeioGanha), (1.90m, ResultadoSelecao.MeioPerdida)])
+            .Should().Be((StatusBilhete.Ganho, 10m));
+        // perna anulada + meia-derrota: 10 x 1 x 0.5 = 5 (nao e void puro, retorno abaixo): Perdido
+        CalculoRetorno.Calcular(10m, [(2.00m, ResultadoSelecao.Devolvida), (1.90m, ResultadoSelecao.MeioPerdida)])
+            .Should().Be((StatusBilhete.Perdido, 5m));
+    }
+
+    [Fact]
     public void Multipla_com_perna_meia_ganha_multiplica_o_fator_fracionado()
     {
         // 10 x 1.85 x ((2.00 + 1) / 2) = 27.75

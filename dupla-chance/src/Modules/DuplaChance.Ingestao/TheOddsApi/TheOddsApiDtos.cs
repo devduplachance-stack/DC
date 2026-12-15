@@ -5,6 +5,19 @@ namespace DuplaChance.Ingestao.TheOddsApi;
 // DTOs do JSON da The Odds API v4: so os campos que a casa usa. Nomes em ingles, como na API.
 // Tudo que a API pode omitir e nullable.
 
+// ----- /sports (lista de sports; nao gasta cota) -----
+
+/// <summary>
+/// Um sport do provedor. Tenis: um sport_key por torneio ("tennis_atp_wimbledon"), active so durante o
+/// torneio. has_outrights = mercado de campeao (futures), sem jogos.
+/// </summary>
+public sealed record OaSport(
+    [property: JsonPropertyName("key")] string Key,
+    [property: JsonPropertyName("group")] string? Group,
+    [property: JsonPropertyName("title")] string? Title,
+    [property: JsonPropertyName("active")] bool Active,
+    [property: JsonPropertyName("has_outrights")] bool HasOutrights);
+
 // ----- /sports/{sport}/odds -----
 
 /// <summary>Um evento (jogo) com as odds de cada casa. commence_time em ISO-8601 (dateFormat=iso).</summary>

@@ -18,6 +18,7 @@ public sealed class OrquestradorDbContext : DbContext
         e.Property(x => x.Tipo).HasConversion<string>().HasMaxLength(20); // enum do Shared: grava o nome
         e.Property(x => x.Valor).HasColumnType("numeric(18,2)");
         e.Property(x => x.PremioPotencial).HasColumnType("numeric(18,2)");
+        e.Ignore(x => x.ResultadoCasa); // calculado (stake - retorno), nao e coluna
         e.Property(x => x.OddTotal).HasColumnType("numeric(18,6)");
         e.Property(x => x.ValorPago).HasColumnType("numeric(18,2)");
         // A idempotencia vive aqui: a mesma requisicao do mesmo cliente nunca vira dois bilhetes.

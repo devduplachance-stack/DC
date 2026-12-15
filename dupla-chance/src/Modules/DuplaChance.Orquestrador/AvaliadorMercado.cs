@@ -3,8 +3,11 @@ using DuplaChance.Shared.Domain;
 
 namespace DuplaChance.Orquestrador;
 
-/// <summary>Placar final: gols no futebol, pontos nos esportes sem empate.</summary>
-public readonly record struct PlacarFinal(int Casa, int Fora)
+/// <summary>
+/// Placar final: gols no futebol, pontos nos esportes sem empate, GAMES no tenis. Sets so no tenis (quem
+/// vence a partida); null nos outros.
+/// </summary>
+public readonly record struct PlacarFinal(int Casa, int Fora, int? SetsCasa = null, int? SetsFora = null)
 {
     public int Total => Casa + Fora;
     public override string ToString() => $"{Casa}-{Fora}";
@@ -93,7 +96,7 @@ public sealed class AvaliadorMercado
     private readonly IReadOnlyList<IAvaliadorMercado> _avaliadores;
 
     public AvaliadorMercado(IEnumerable<IAvaliadorMercado>? extras = null)
-        => _avaliadores = [.. extras ?? [], new AvaliadorPorPlacar()];
+        => _avaliadores = [.. extras ?? [], new AvaliadorTenis(), new AvaliadorPorPlacar()];
 
     public static AvaliadorMercado Padrao { get; } = new();
 
@@ -132,7 +135,9 @@ public sealed class AvaliadorMercado
 /// </summary>
 public sealed class AvaliadorPorPlacar : IAvaliadorMercado
 {
-    internal static readonly string[] PrefixosComLinha = ["total_gols_", "total_pontos_", "handicap_"];
+    // Os mais longos primeiro: "handicap_games_-1.5" tambem comeca com "handicap_".
+    internal static readonly string[] PrefixosComLinha =
+        ["total_gols_", "total_pontos_", AvaliadorTenis.PrefixoTotal, AvaliadorTenis.PrefixoHandicap, "handicap_"];
 
     public ResultadoSelecao? Avaliar(string tipo, string opcao, PlacarFinal p)
     {
@@ -194,7 +199,7 @@ public sealed class AvaliadorPorPlacar : IAvaliadorMercado
             : PorMargem(margem(linha));
 
     /// <summary>Mais/menos: total contra a linha. Inteira igual ao total = push; .5 nunca empata; quarto divide.</summary>
-    private static ResultadoSelecao? Total(decimal? linha, string opcao, PlacarFinal p)
+    internal static ResultadoSelecao? Total(decimal? linha, string opcao, PlacarFinal p)
     {
         if (linha is not { } l || !LinhaSuportada(l))
             return null;
@@ -210,7 +215,7 @@ public sealed class AvaliadorPorPlacar : IAvaliadorMercado
     /// Handicap: a linha do tipo e a do mandante; o visitante tem a oposta. Soma a linha ao placar do
     /// mandante e compara. Inteira pode dar push; .5 nao; quarto divide (-0.75 = -0.5 e -1.0).
     /// </summary>
-    private static ResultadoSelecao? Handicap(decimal? linha, string opcao, PlacarFinal p)
+    internal static ResultadoSelecao? Handicap(decimal? linha, string opcao, PlacarFinal p)
     {
         if (linha is not { } l || !LinhaSuportada(l))
             return null;
@@ -231,5 +236,38 @@ public sealed class AvaliadorPorPlacar : IAvaliadorMercado
                && int.TryParse(partes[1], NumberStyles.None, CultureInfo.InvariantCulture, out var f)
             ? ResultadoSelecao.De(c == p.Casa && f == p.Fora)
             : null;
+    }
+}
+
+/// <summary>
+/// Tenis (ATP), pelo placar em GAMES e sets do JogoEncerrado:
+/// <list type="bullet">
+/// <item>vencedor_partida (casa/fora): quem venceu mais SETS. Sem sets no placar (fonte que so manda os
+/// games) nao liquida: null -> aguardando liquidacao manual, porque o vencedor nao sai dos games;</item>
+/// <item>total_games_{L} (mais/menos): total de games contra a linha, com push e linha de quarto;</item>
+/// <item>handicap_games_{L do mandante} (casa/fora): games do mandante + linha contra os do visitante.</item>
+/// </list>
+/// Sem empate: tenis nao tem Dupla chance nem 1x2.
+/// </summary>
+public sealed class AvaliadorTenis : IAvaliadorMercado
+{
+    public const string TipoVencedor = "vencedor_partida";
+    public const string PrefixoTotal = "total_games_";
+    public const string PrefixoHandicap = "handicap_games_";
+
+    public ResultadoSelecao? Avaliar(string tipo, string opcao, PlacarFinal p)
+    {
+        if (tipo.StartsWith(PrefixoTotal, StringComparison.Ordinal))
+            return AvaliadorPorPlacar.Total(AvaliadorPorPlacar.Linha(tipo[PrefixoTotal.Length..]), opcao, p);
+        if (tipo.StartsWith(PrefixoHandicap, StringComparison.Ordinal))
+            return AvaliadorPorPlacar.Handicap(AvaliadorPorPlacar.Linha(tipo[PrefixoHandicap.Length..]), opcao, p);
+        if (tipo != TipoVencedor || p.SetsCasa is not { } sc || p.SetsFora is not { } sf || sc == sf)
+            return null;
+        return opcao switch
+        {
+            "casa" => ResultadoSelecao.De(sc > sf),
+            "fora" => ResultadoSelecao.De(sf > sc),
+            _ => null,
+        };
     }
 }

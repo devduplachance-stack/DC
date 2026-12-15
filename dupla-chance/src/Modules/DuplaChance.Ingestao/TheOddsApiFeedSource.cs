@@ -17,16 +17,61 @@ public sealed class TheOddsApiFeedSource : IOddsFeedSource
 {
     private readonly TheOddsApiClient _cliente;
     private readonly TheOddsApiOpcoes _opcoes;
+    private readonly FeedTenisOpcoes _tenis;
     private readonly TimeProvider _relogio;
     private readonly ILogger<TheOddsApiFeedSource> _log;
 
     public TheOddsApiFeedSource(
-        TheOddsApiClient cliente, IOptions<TheOddsApiOpcoes> opcoes, TimeProvider relogio, ILogger<TheOddsApiFeedSource> log)
+        TheOddsApiClient cliente, IOptions<TheOddsApiOpcoes> opcoes, TimeProvider relogio, ILogger<TheOddsApiFeedSource> log,
+        IOptions<FeedTenisOpcoes>? tenis = null)
     {
         _cliente = cliente;
         _opcoes = opcoes.Value;
+        _tenis = tenis?.Value ?? new FeedTenisOpcoes();
         _relogio = relogio;
         _log = log;
+    }
+
+    /// <summary>
+    /// Torneios ATP em andamento numa lista de /sports: ativos, do grupo "Tennis", chave "tennis_atp_*"
+    /// e com jogos (sem os de outrights). WTA e qualquer outro tenis ficam de fora.
+    /// </summary>
+    public static IReadOnlyList<string> TorneiosAtpAtivos(IEnumerable<OaSport> sports)
+        => sports
+            .Where(s => s.Active && !s.HasOutrights
+                        && string.Equals(s.Group, "Tennis", StringComparison.OrdinalIgnoreCase)
+                        && s.Key.StartsWith(Esportes.PrefixoTenisAtp, StringComparison.OrdinalIgnoreCase))
+            .Select(s => s.Key)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+    /// <summary>
+    /// Sports da rodada: os configurados e, com Feed:Tenis:Habilitado, os torneios ATP ativos agora (as
+    /// chaves de tenis sao sazonais: descobertas em /sports a cada atualizacao, sem lista fixa). Nenhum
+    /// torneio ativo (ex.: dezembro, entressafra) e esperado: loga e segue. Falha no /sports: loga e
+    /// segue sem tenis (o resto da atualizacao nao depende dele).
+    /// </summary>
+    private async Task<IReadOnlyList<string>> SportsDaRodadaAsync(CancellationToken ct)
+    {
+        var sports = _opcoes.SportsAtivos().ToList();
+        if (!_tenis.Habilitado)
+            return sports;
+        try
+        {
+            var atp = TorneiosAtpAtivos(await _cliente.SportsAsync(ct));
+            if (atp.Count == 0)
+                _log.LogWarning("The Odds API: tenis habilitado, mas nenhum torneio ATP ativo agora (entressafra?); seguindo sem tenis");
+            else
+                _log.LogInformation("The Odds API: torneios ATP ativos: {Torneios}", string.Join(", ", atp));
+            foreach (var k in atp)
+                if (!sports.Contains(k, StringComparer.OrdinalIgnoreCase))
+                    sports.Add(k);
+        }
+        catch (TheOddsApiException ex)
+        {
+            _log.LogWarning("The Odds API: falha ao listar os torneios ATP ({Erro}); seguindo sem tenis", ex.Message);
+        }
+        return sports;
     }
 
     public string Nome => "the-odds-api";
@@ -36,8 +81,8 @@ public sealed class TheOddsApiFeedSource : IOddsFeedSource
         if (!_cliente.TemChave)
             throw new FonteIndisponivelException("TheOddsApi:ApiKey nao configurada.");
 
-        // Sport vazio na lista e pulado; lista toda vazia = o sport padrao.
-        var sports = _opcoes.SportsAtivos();
+        // Sport vazio na lista e pulado; lista toda vazia = o sport padrao. Mais os torneios ATP ativos.
+        var sports = await SportsDaRodadaAsync(ct);
 
         var jogos = new List<Fixture>();
         var mercados = new List<Market>();

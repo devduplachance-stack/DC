@@ -332,11 +332,12 @@ public sealed class LiquidacaoAutomaticaTests : IAsyncLifetime, IDisposable
         b.Selecoes.Single().Linha.Should().Be(AvaliadorMercado.LinhaDoTipo(tipo));
         Saldo().Should().Be(400m + retorno);
         Semana().Should().Be(new Money(retorno - 100m));
+        // Pelo retorno contra o stake: acima = "Premio" (inclui meio ganho); abaixo = "Liquidacao".
         Creditos().Should().Equal(retorno switch
         {
             0m => [],
             > 100m => [LedgerType.Premio],
-            _ => [LedgerType.ApostaDevolvida],
+            _ => [LedgerType.Liquidacao],
         });
     }
 
@@ -375,6 +376,113 @@ public sealed class LiquidacaoAutomaticaTests : IAsyncLifetime, IDisposable
         Saldo().Should().Be(500m);
         Semana().Should().Be(Money.Zero);
         Creditos().Should().Equal(LedgerType.ApostaDevolvida);
+    }
+
+    // ---------- rotulo do credito no extrato, por desfecho ----------
+
+    private List<(LedgerType Tipo, decimal Valor)> Extrato(Guid bilhete) => _bancoCarteira.Db.Lancamentos
+        .Where(x => x.ClientId == _cliente.Value && x.IdempotencyKey.EndsWith(bilhete.ToString()))
+        .OrderBy(x => x.Id).Select(x => new { x.Tipo, x.Valor }).AsEnumerable().Select(x => (x.Tipo, x.Valor)).ToList();
+
+    [Fact]
+    public void Ganho_com_retorno_acima_do_stake_e_premio()
+    {
+        var id = Apostar(100m, "fla-cor:1x2:casa"); // 1.85
+        Encerrar("fla-cor", 2, 1);
+        Bilhete(id).Status.Should().Be(StatusBilhete.Ganho);
+        Extrato(id).Should().Equal((LedgerType.Aposta, -100m), (LedgerType.Premio, 185m));
+    }
+
+    [Fact]
+    public void Meio_ganho_de_linha_de_quarto_e_premio()
+    {
+        var sel = MercadoExtra("fla-cor", "handicap_-0.75", "casa", 1.49m);
+        var id = Apostar(100m, sel.Value);
+        Encerrar("fla-cor", 1, 0); // -0.5 ganha, -1.0 devolve: 124,50
+        Bilhete(id).Selecoes.Single().Resultado.Should().Be(SettlementResult.HalfWon);
+        Extrato(id).Should().Equal((LedgerType.Aposta, -100m), (LedgerType.Premio, 124.50m)); // retorno > stake
+    }
+
+    [Fact]
+    public void Meia_derrota_de_linha_de_quarto_e_liquidacao_e_nao_aposta_devolvida()
+    {
+        var sel = MercadoExtra("fla-cor", "handicap_-0.75", "fora", 1.90m); // fora +0.75
+        var id = Apostar(100m, sel.Value);
+        Encerrar("fla-cor", 1, 0); // +0.5 perde, +1.0 devolve: volta 50
+        var b = Bilhete(id);
+        b.Status.Should().Be(StatusBilhete.Perdido);
+        b.Selecoes.Single().Resultado.Should().Be(SettlementResult.HalfLost);
+        Extrato(id).Should().Equal((LedgerType.Aposta, -100m), (LedgerType.Liquidacao, 50m));
+    }
+
+    [Fact]
+    public void Void_integral_e_aposta_devolvida()
+    {
+        var id = Apostar(100m, "pal-sao:1x2:casa");
+        Encerrar("pal-sao", 0, 0, StatusEncerramento.Abandonado);
+        Bilhete(id).Status.Should().Be(StatusBilhete.Devolvido);
+        Extrato(id).Should().Equal((LedgerType.Aposta, -100m), (LedgerType.ApostaDevolvida, 100m));
+    }
+
+    [Fact]
+    public void Perdido_sem_retorno_nao_tem_credito_so_o_debito_da_aposta()
+    {
+        var id = Apostar(100m, "fla-cor:1x2:fora");
+        Encerrar("fla-cor", 2, 1);
+        Bilhete(id).Status.Should().Be(StatusBilhete.Perdido);
+        Extrato(id).Should().Equal((LedgerType.Aposta, -100m));
+    }
+
+    [Fact]
+    public void Multipla_com_perna_anulada_e_as_outras_ganhas_e_premio()
+    {
+        var id = Apostar(10m, "fla-cor:1x2:casa", "pal-sao:1x2:casa"); // 1.85 x (anulada = 1)
+        Encerrar("fla-cor", 1, 0);
+        Encerrar("pal-sao", 0, 0, StatusEncerramento.Cancelado);
+        Extrato(id).Should().Equal((LedgerType.Aposta, -10m), (LedgerType.Premio, 18.50m));
+    }
+
+    [Theory]
+    [InlineData(0, 100, null, CreditoLiquidacao.Nenhum)]
+    [InlineData(185, 100, SettlementResult.Won, CreditoLiquidacao.Premio)]
+    [InlineData(124.5, 100, SettlementResult.HalfWon, CreditoLiquidacao.Premio)]
+    [InlineData(50, 100, SettlementResult.HalfLost, CreditoLiquidacao.Parcial)]
+    [InlineData(100, 100, SettlementResult.Void, CreditoLiquidacao.Devolucao)]
+    public void Tipo_do_credito_por_desfecho(double retorno, double stake, SettlementResult? perna, CreditoLiquidacao esperado)
+        => LiquidacaoService.TipoCredito((decimal)retorno, (decimal)stake, [perna]).Should().Be(esperado);
+
+    [Theory]
+    // retorno == stake sem void puro: nao e "Aposta devolvida"
+    [InlineData(SettlementResult.HalfWon, SettlementResult.HalfLost)] // meio ganho a 3.00 (x2) x meio perdido (x0.5)
+    [InlineData(SettlementResult.Won, SettlementResult.HalfLost)]     // ganha a 2.00 (x2) x meio perdido (x0.5)
+    [InlineData(SettlementResult.Void, SettlementResult.HalfWon)]     // (nao ocorre: meio ganho > 1), mas o ramo exige void puro
+    public void Retorno_igual_ao_stake_com_meia_perna_e_liquidacao_nao_aposta_devolvida(SettlementResult a, SettlementResult b)
+        => LiquidacaoService.TipoCredito(100m, 100m, [a, b]).Should().Be(CreditoLiquidacao.Parcial);
+
+    [Fact]
+    public void Retorno_igual_ao_stake_com_todas_as_pernas_anuladas_e_aposta_devolvida()
+        => LiquidacaoService.TipoCredito(10m, 10m, [SettlementResult.Void, SettlementResult.Void])
+            .Should().Be(CreditoLiquidacao.Devolucao);
+
+    [Fact]
+    public void Multipla_ganha_a_2_com_meia_derrota_volta_o_stake_e_sai_como_liquidacao()
+    {
+        // Ponta a ponta: 10 x 2.00 x 0.5 = 10 (= stake), mas nenhuma perna foi anulada.
+        var ganha = MercadoExtra("pal-sao", "vencedor", "casa", 2.00m);
+        var meiaDerrota = MercadoExtra("fla-cor", "handicap_-0.75", "fora", 1.90m);
+        var id = Apostar(10m, ganha.Value, meiaDerrota.Value);
+
+        Encerrar("pal-sao", 1, 0);
+        Encerrar("fla-cor", 1, 0); // fora +0.75: +0.5 perde, +1.0 devolve
+
+        var b = Bilhete(id);
+        b.ValorPago.Should().Be(10m);                          // retorno = stake
+        b.Status.Should().Be(StatusBilhete.Ganho);             // apurado, nao anulado: nao e "Devolvido"
+        b.Selecoes.Select(s => s.Resultado).Should().BeEquivalentTo(new SettlementResult?[] { SettlementResult.Won, SettlementResult.HalfLost });
+        Extrato(id).Should().Equal((LedgerType.Aposta, -10m), (LedgerType.Liquidacao, 10m)); // rotulo nao muda
+        b.ResultadoCasa.Should().Be(0m);                       // GGR 0
+        Semana().Should().Be(Money.Zero);                      // resultado do cliente 0
+        Saldo().Should().Be(500m);
     }
 
     [Fact]

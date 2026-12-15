@@ -134,7 +134,7 @@ public sealed class RealismoLiquidacaoHttpTests
         (await _api.SaldoAsync(cliente.ClienteId)).Should().Be(400m + esperado);
 
         var extrato = await ExtratoAsync(cliente);
-        extrato[0].GetProperty("tipo").GetString().Should().Be("Premio");
+        extrato[0].GetProperty("tipo").GetString().Should().Be("Premio"); // retorno > stake
         extrato[0].GetProperty("valor").GetDecimal().Should().Be(esperado);
     }
 

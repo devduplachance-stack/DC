@@ -376,6 +376,52 @@ public sealed class TheOddsApiTests
         lote.Precos.Select(p => p.SelectionId).Should().OnlyHaveUniqueItems();
     }
 
+    // ---------- tenis ATP: torneios descobertos em /sports ----------
+
+    private const string SportsTenis = """
+        [
+          {"key":"tennis_atp_aus_open_singles","group":"Tennis","title":"ATP Australian Open","active":true,"has_outrights":false},
+          {"key":"tennis_wta_aus_open_singles","group":"Tennis","title":"WTA Australian Open","active":true,"has_outrights":false},
+          {"key":"tennis_atp_wimbledon","group":"Tennis","title":"ATP Wimbledon","active":false,"has_outrights":false},
+          {"key":"soccer_epl","group":"Soccer","title":"EPL","active":true,"has_outrights":false}
+        ]
+        """;
+
+    [Fact]
+    public async Task Tenis_habilitado_consulta_sports_e_busca_so_os_torneios_ATP_ativos()
+    {
+        var http = new ApiFalsa();
+        http.Responder(rota => rota == "/v4/sports/" ? SportsTenis : rota.Contains("tennis") ? "[]" : Odds);
+
+        await Fonte(http, tenis: true).BuscarAsync();
+
+        http.Pedidos.Select(p => p.Rota).Should().Equal(
+            "/v4/sports/", "/v4/sports/soccer_brazil_campeonato/odds/", "/v4/sports/tennis_atp_aus_open_singles/odds/");
+        http.Pedidos[0].Query.Should().Contain("all=true");
+    }
+
+    [Fact]
+    public async Task Tenis_habilitado_sem_torneio_ativo_segue_so_com_os_configurados()
+    {
+        var http = new ApiFalsa();
+        http.Responder(rota => rota == "/v4/sports/" ? "[]" : Odds); // entressafra (dezembro)
+
+        var lote = await Fonte(http, tenis: true).BuscarAsync();
+
+        http.Pedidos.Select(p => p.Rota).Should().Equal("/v4/sports/", "/v4/sports/soccer_brazil_campeonato/odds/");
+        lote.Jogos.Should().NotBeEmpty();
+    }
+
+    [Fact]
+    public async Task Tenis_desligado_nao_consulta_sports()
+    {
+        var http = new ApiFalsa();
+
+        await Fonte(http).BuscarAsync();
+
+        http.Pedidos.Select(p => p.Rota).Should().Equal("/v4/sports/soccer_brazil_campeonato/odds/");
+    }
+
     [Fact]
     public void Sports_nao_configurado_usa_o_padrao()
     {
@@ -428,12 +474,12 @@ public sealed class TheOddsApiTests
     private static TheOddsApiClient Cliente(ApiFalsa http, Action<TheOddsApiOpcoes>? ajuste = null)
         => new(http, Options.Create(Opcoes(ajuste)), new RelogioFixo(Agora));
 
-    private static TheOddsApiFeedSource Fonte(ApiFalsa http, Action<TheOddsApiOpcoes>? ajuste = null)
+    private static TheOddsApiFeedSource Fonte(ApiFalsa http, Action<TheOddsApiOpcoes>? ajuste = null, bool tenis = false)
     {
         var opcoes = Options.Create(Opcoes(ajuste));
         var relogio = new RelogioFixo(Agora);
         return new TheOddsApiFeedSource(new TheOddsApiClient(http, opcoes, relogio), opcoes, relogio,
-            NullLogger<TheOddsApiFeedSource>.Instance);
+            NullLogger<TheOddsApiFeedSource>.Instance, Options.Create(new FeedTenisOpcoes { Habilitado = tenis }));
     }
 
     /// <summary>The Odds API falsa: so GET no host oficial; grava rota e query; manda os headers de cota.</summary>

@@ -57,6 +57,14 @@ public sealed class Bilhete
     public decimal? ValorPago { get; private set; }
     public List<BilheteSelecao> Selecoes { get; private set; } = new();
 
+    /// <summary>
+    /// Resultado da CASA (GGR) neste bilhete: stake - retorno creditado. A casa fica NEGATIVA quando o
+    /// cliente ganha (aposta 100, recebe 124,50: -24,50), zero no void e +stake quando o cliente perde.
+    /// Nulo enquanto Aberto. Nao e gravado (EF ignora); ver ResultadoFinanceiro.
+    /// </summary>
+    public decimal? ResultadoCasa => Status == StatusBilhete.Aberto ? null
+        : ResultadoFinanceiro.Casa(Valor, ResultadoFinanceiro.Retorno(Status, ValorPago, PremioPotencial));
+
     /// <summary>Aberto -> Ganho, pagando o premio travado no aceite. Quem credita e quem liquida (LiquidacaoService).</summary>
     public void MarcarGanho(DateTimeOffset agora) => Liquidar(StatusBilhete.Ganho, PremioPotencial, agora);
 
@@ -177,12 +185,39 @@ public sealed class BilheteSelecao
 }
 
 /// <summary>
+/// A direcao do dinheiro de um bilhete liquidado, num lugar so. Dois pontos de vista, sempre opostos:
+/// <list type="bullet">
+/// <item>Cliente: retorno - stake (o resultadoSemana do fechamento e a soma disto: positivo = casa paga).</item>
+/// <item>Casa (GGR): stake - retorno (negativo na semana em que o cliente ganha).</item>
+/// </list>
+/// </summary>
+public static class ResultadoFinanceiro
+{
+    /// <summary>
+    /// Retorno creditado. Bilhete liquidado antes do ValorPago existir: o Ganho pagava o premio potencial,
+    /// o Devolvido o stake (nao ha: o backfill preencheu) e o Perdido nada.
+    /// </summary>
+    public static decimal Retorno(StatusBilhete status, decimal? valorPago, decimal premioPotencial)
+        => valorPago ?? (status == StatusBilhete.Ganho ? premioPotencial : 0m);
+
+    /// <summary>Resultado do cliente: retorno - stake.</summary>
+    public static decimal Cliente(decimal stake, decimal retorno) => retorno - stake;
+
+    /// <summary>Resultado da casa (GGR): stake - retorno.</summary>
+    public static decimal Casa(decimal stake, decimal retorno) => stake - retorno;
+}
+
+/// <summary>
 /// Retorno do bilhete (funcao pura). ValorPago = total devolvido ao cliente, em qualquer desfecho:
 /// - qualquer perna perdida: Perdido, 0;
 /// - falta perna: ainda Aberto;
 /// - senao stake x produto dos multiplicadores (odd da ganha, 1 da devolvida, (odd+1)/2 da meio ganha,
-///   1/2 da meio perdida), em centavos como o PremioPotencial do aceite. O status sai do retorno contra o
-///   stake: maior = Ganho, igual = Devolvido (todas anuladas, push), menor = Perdido (ex.: meia-derrota).
+///   1/2 da meio perdida), em centavos como o PremioPotencial do aceite. Status (o selo; o dinheiro e so
+///   o ValorPago):
+///   - Devolvido SOMENTE no void puro (todas as pernas anuladas), a mesma regra do extrato;
+///   - retorno &gt;= stake: Ganho. Inclui o empate apurado (ex.: perna ganha a 2.00 x meia-derrota x0.5 =
+///     stake): o bilhete foi apurado, nao cancelado, e nao perdeu;
+///   - retorno &lt; stake: Perdido (ex.: meia-derrota).
 /// Assim o resultado do cliente e sempre ValorPago - stake, e o da casa o oposto (fechamento semanal).
 /// </summary>
 public static class CalculoRetorno
@@ -197,8 +232,9 @@ public static class CalculoRetorno
 
         var fator = pernas.Aggregate(1m, (acc, p) => acc * p.Resultado!.Multiplicador(p.Odd));
         var valorPago = Math.Round(stake * fator, 2, MidpointRounding.AwayFromZero);
-        var status = valorPago > stake ? StatusBilhete.Ganho
-            : valorPago == stake ? StatusBilhete.Devolvido
+        var voidPuro = pernas.All(p => p.Resultado!.Resultado == SettlementResult.Void);
+        var status = voidPuro ? StatusBilhete.Devolvido
+            : valorPago >= stake ? StatusBilhete.Ganho
             : StatusBilhete.Perdido;
         return (status, valorPago);
     }
@@ -214,8 +250,11 @@ public sealed class ResultadoJogo
     private ResultadoJogo() { } // EF
 
     public ResultadoJogo(string jogoId, int placarCasa, int placarFora, StatusEncerramento status,
-        IEnumerable<string>? mercadosAnulados, DateTimeOffset encerradoEm, DateTimeOffset registradoEm)
+        IEnumerable<string>? mercadosAnulados, DateTimeOffset encerradoEm, DateTimeOffset registradoEm,
+        int? setsCasa = null, int? setsFora = null)
     {
+        SetsCasa = setsCasa;
+        SetsFora = setsFora;
         JogoId = jogoId;
         PlacarCasa = placarCasa;
         PlacarFora = placarFora;
@@ -228,6 +267,9 @@ public sealed class ResultadoJogo
     public string JogoId { get; private set; } = default!;
     public int PlacarCasa { get; private set; }
     public int PlacarFora { get; private set; }
+    /// <summary>Tenis: sets de cada jogador (o placar acima e em games). Null nos outros esportes.</summary>
+    public int? SetsCasa { get; private set; }
+    public int? SetsFora { get; private set; }
     public StatusEncerramento Status { get; private set; }
     /// <summary>Mercados anulados pela fonte, um por linha (null = nenhum).</summary>
     public string? MercadosAnulados { get; private set; }

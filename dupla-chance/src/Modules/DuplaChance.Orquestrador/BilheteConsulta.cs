@@ -22,23 +22,32 @@ public sealed class BilheteConsulta : IBilheteConsulta
             .Sum(b => b.Valor));
     }
 
+    /// <summary>
+    /// RESULTADO DO CLIENTE na janela (inicio, corte]: soma de (retorno - stake) dos bilhetes liquidados.
+    /// Positivo = o cliente ganhou (a casa paga no fechamento); e o resultadoSemana. Exatamente o oposto
+    /// do ResultadoCasa do mesmo cliente e janela.
+    /// </summary>
     public Money ResultadoLiquidado(ClientId cliente, DateTimeOffset inicio, DateTimeOffset corte)
+        => new(Liquidados(cliente, inicio, corte).Sum(b => ResultadoFinanceiro.Cliente(b.Valor, b.Retorno)));
+
+    /// <summary>
+    /// RESULTADO DA CASA (GGR) na janela (inicio, corte]: soma de (stake - retorno) dos bilhetes liquidados,
+    /// de um cliente ou (sem cliente) de todos. Negativo = a casa perdeu (os clientes ganharam).
+    /// </summary>
+    public Money ResultadoCasa(DateTimeOffset inicio, DateTimeOffset corte, ClientId? cliente = null)
+        => new(Liquidados(cliente, inicio, corte).Sum(b => ResultadoFinanceiro.Casa(b.Valor, b.Retorno)));
+
+    // Soma em memoria: a expressao condicional sobre decimal nao traduz em todo provedor (SQLite).
+    private List<(decimal Valor, decimal Retorno)> Liquidados(ClientId? cliente, DateTimeOffset inicio, DateTimeOffset corte)
     {
-        var id = cliente.Value;
         inicio = inicio.ToUniversalTime();
         corte = corte.ToUniversalTime();
-
-        var liquidados = _db.Bilhetes
-            .Where(b => b.ClientId == id && b.LiquidadoEm > inicio && b.LiquidadoEm <= corte);
-
-        // Retorno creditado - stake. Ganho: premio (multipla com perna devolvida paga menos que o
-        // potencial); Perdido: -stake; Devolvido: 0. Bilhete liquidado antes do ValorPago existir: o
-        // Ganho pagava o premio potencial e o Perdido nada.
-        // Soma em memoria: poucos bilhetes por cliente na semana, e a expressao condicional sobre decimal
-        // nao traduz em todo provedor (SQLite).
-        return new Money(liquidados
-            .Select(b => new { b.Status, b.ValorPago, b.PremioPotencial, b.Valor })
+        var q = _db.Bilhetes.Where(b => b.LiquidadoEm > inicio && b.LiquidadoEm <= corte);
+        if (cliente is { } c)
+            q = q.Where(b => b.ClientId == c.Value);
+        return q.Select(b => new { b.Status, b.ValorPago, b.PremioPotencial, b.Valor })
             .AsEnumerable()
-            .Sum(b => (b.ValorPago ?? (b.Status == StatusBilhete.Ganho ? b.PremioPotencial : 0m)) - b.Valor));
+            .Select(b => (b.Valor, ResultadoFinanceiro.Retorno(b.Status, b.ValorPago, b.PremioPotencial)))
+            .ToList();
     }
 }

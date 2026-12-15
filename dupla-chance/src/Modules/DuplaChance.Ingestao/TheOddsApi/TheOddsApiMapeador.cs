@@ -20,7 +20,10 @@ public sealed record LoteTheOddsApi(LoteOdds Lote, IReadOnlySet<MarketId> Deriva
 ///   "total_gols_{linha}" por linha, nas N mais proximas de 2.5 (TheOddsApi:LinhasTotais);
 /// - basquete e futebol americano (sem empate): h2h -> "vencedor" (so Casa/Fora, sem Dupla chance);
 ///   totals -> "total_pontos_{linha}", nas N mais proximas da linha principal (a mais equilibrada);
-/// - todos: spreads (so se "spreads" estiver em TheOddsApi:Markets) -> "handicap_{linha do mandante}".
+/// - tenis ATP (sem empate, jogadores): h2h -> "vencedor_partida" (Vencedor, 2 vias); totals ->
+///   "total_games_{linha}" (Total de games, nas N mais proximas da linha mais equilibrada); spreads ->
+///   "handicap_games_{linha do mandante}" (Handicap de games). Sem Dupla chance; sem escudos;
+/// - demais: spreads (so se "spreads" estiver em TheOddsApi:Markets) -> "handicap_{linha do mandante}".
 /// Linhas sempre em ordem crescente. Ambas marcam: nao produzido por esta fonte.
 /// A odd do feed e REFERENCIA: quem decide o que a casa aceita continua sendo o RiskEvaluator.
 /// </summary>
@@ -36,6 +39,8 @@ public static class TheOddsApiMapeador
     public const string Menos = "Under";
     public const decimal LinhaAlvoTotalGols = 2.5m;
     public const int LinhasTotaisPadrao = 3;
+    /// <summary>Vencedor da partida de tenis (h2h de 2 vias), liquidado pelos sets no Orquestrador.</summary>
+    public const string TipoVencedorTenis = "vencedor_partida";
 
     public static FixtureId IdJogo(string eventId) => new($"{PrefixoJogo}{eventId}");
 
@@ -55,6 +60,8 @@ public static class TheOddsApiMapeador
     {
         var sportKey = e.SportKey ?? sport;
         var liga = LigasTheOddsApi.DoSport(sportKey);
+        // Tenis: jogadores, nao times -> nenhum escudo (nem de jogador nem do torneio).
+        var semEscudo = Esportes.SemEscudo(Esportes.DoSportKey(sportKey));
         return new Fixture(
             IdJogo(e.Id),
             $"{PrefixoCompeticao}{sportKey}",
@@ -64,9 +71,9 @@ public static class TheOddsApiMapeador
             FixtureStatus.Scheduled,
             Liga: liga?.Nome,
             Pais: liga?.Pais,
-            LigaLogoUrl: SlugEscudo.UrlLiga(liga?.Slug),
-            MandanteLogoUrl: SlugEscudo.Url(e.HomeTeam),
-            VisitanteLogoUrl: SlugEscudo.Url(e.AwayTeam));
+            LigaLogoUrl: semEscudo ? null : SlugEscudo.UrlLiga(liga?.Slug),
+            MandanteLogoUrl: semEscudo ? null : SlugEscudo.Url(e.HomeTeam),
+            VisitanteLogoUrl: semEscudo ? null : SlugEscudo.Url(e.AwayTeam));
     }
 
     /// <summary>A casa de referencia do evento: BookmakerKey (se configurada) ou a 1a da lista. Null = sem odds dela.</summary>
@@ -120,7 +127,9 @@ public static class TheOddsApiMapeador
     {
         if (casa.Markets is null) return;
         string m = jogo.Mandante, v = jogo.Visitante;
-        var semEmpate = Esportes.SemEmpate(Esportes.DoJogo(jogo));
+        var esporte = Esportes.DoJogo(jogo);
+        var semEmpate = Esportes.SemEmpate(esporte);
+        var tenis = esporte == Esportes.Tenis;
 
         OaMercado? Mercado(string chave)
             => casa.Markets.FirstOrDefault(x => string.Equals(x.Key, chave, StringComparison.OrdinalIgnoreCase));
@@ -147,7 +156,8 @@ public static class TheOddsApiMapeador
                 && Preco(h2hDuasVias, m) is { } pCasa && Preco(h2hDuasVias, v) is { } pFora)
             {
                 var asOf = h2hDuasVias.LastUpdate ?? casa.LastUpdate ?? agora;
-                Adicionar("vencedor", "Vencedor", asOf, ("casa", m, pCasa), ("fora", v, pFora));
+                // Tenis: tipo proprio, liquidado pelos SETS (o vencedor da partida nao sai dos games).
+                Adicionar(tenis ? TipoVencedorTenis : "vencedor", "Vencedor", asOf, ("casa", m, pCasa), ("fora", v, pFora));
             }
         }
         // Futebol: h2h -> Resultado final e, com os 3 precos da mesma casa, Dupla chance derivada.
@@ -169,13 +179,15 @@ public static class TheOddsApiMapeador
         if (Mercado(MercadoTotals) is { } totals)
         {
             var asOf = totals.LastUpdate ?? casa.LastUpdate ?? agora;
-            var (tipo, nome) = semEmpate ? ("total_pontos", "Total de pontos") : ("total_gols", "Total de gols");
+            var (tipo, nome) = tenis ? ("total_games", "Total de games")
+                : semEmpate ? ("total_pontos", "Total de pontos") : ("total_gols", "Total de gols");
+            var unidade = tenis ? " games" : "";
             var alvo = semEmpate ? (decimal?)null : LinhaAlvoTotalGols;
             foreach (var (linha, mais, menos) in LinhasMaisProximas(totals, linhasTotais, alvo))
             {
                 var l = Linha(linha);
                 Adicionar($"{tipo}_{l}", $"{nome} {l}", asOf,
-                    ("mais", $"Mais de {l}", mais), ("menos", $"Menos de {l}", menos));
+                    ("mais", $"Mais de {l}{unidade}", mais), ("menos", $"Menos de {l}{unidade}", menos));
             }
         }
 
@@ -187,8 +199,12 @@ public static class TheOddsApiMapeador
             foreach (var (linha, pCasa, pFora) in LinhasHandicap(spreads, m, v, linhasTotais))
             {
                 string lm = LinhaComSinal(linha), lv = LinhaComSinal(-linha);
-                Adicionar($"handicap_{lm}", $"Handicap ({m} {lm})", asOf,
-                    ("casa", $"{m} {lm}", pCasa), ("fora", $"{v} {lv}", pFora));
+                if (tenis)
+                    Adicionar($"handicap_games_{lm}", $"Handicap de games ({m} {lm})", asOf,
+                        ("casa", $"{m} {lm} games", pCasa), ("fora", $"{v} {lv} games", pFora));
+                else
+                    Adicionar($"handicap_{lm}", $"Handicap ({m} {lm})", asOf,
+                        ("casa", $"{m} {lm}", pCasa), ("fora", $"{v} {lv}", pFora));
             }
         }
     }

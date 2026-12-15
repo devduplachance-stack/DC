@@ -45,11 +45,19 @@ public interface IWalletService
     void CreditarPremio(ClientId cliente, Money valor, string idempotencyKey, DateTimeOffset liquidadoEm);
 
     /// <summary>
-    /// Credito de aposta devolvida (anulada, push, ou a parte devolvida de uma linha de quarto): entra no
-    /// extrato como "Aposta devolvida", nao como premio. (Acrescimo com implementacao padrao: quem
+    /// Credito de aposta devolvida: SO o void integral (jogo anulado, push total), stake inteiro de volta.
+    /// Entra no extrato como "Aposta devolvida", nao como premio. (Acrescimo com implementacao padrao: quem
     /// implementa a interface e nao sobrescreve continua compilando e lanca como premio.)
     /// </summary>
     void CreditarDevolucao(ClientId cliente, Money valor, string idempotencyKey, DateTimeOffset liquidadoEm)
+        => CreditarPremio(cliente, valor, idempotencyKey, liquidadoEm);
+
+    /// <summary>
+    /// Credito de liquidacao parcial: volta uma fracao do stake sem ser void integral (ex.: meia-derrota de
+    /// linha de quarto). Entra no extrato como "Liquidacao". (Acrescimo com implementacao padrao, como
+    /// CreditarDevolucao.)
+    /// </summary>
+    void CreditarLiquidacao(ClientId cliente, Money valor, string idempotencyKey, DateTimeOffset liquidadoEm)
         => CreditarPremio(cliente, valor, idempotencyKey, liquidadoEm);
 }
 
@@ -68,8 +76,10 @@ public interface IBilheteConsulta
     Money SomaStakesAbertos(ClientId cliente, DateTimeOffset corte);
 
     /// <summary>
-    /// Soma de (premio - stake) dos bilhetes liquidados na janela (inicio, corte], pelo LiquidadoEm.
-    /// Ganho contribui stake x (odd - 1); perdido contribui -stake.
+    /// RESULTADO DO CLIENTE (nao da casa): soma de (retorno creditado - stake) dos bilhetes liquidados na
+    /// janela (inicio, corte], pelo LiquidadoEm. Positivo = cliente ganhou (a casa paga); negativo = cliente
+    /// perdeu (deve). Ganho contribui stake x (odd - 1); perdido -stake; void 0. O resultado da casa (GGR)
+    /// e o oposto: stake - retorno.
     /// </summary>
     Money ResultadoLiquidado(ClientId cliente, DateTimeOffset inicio, DateTimeOffset corte);
 }
@@ -102,6 +112,12 @@ public enum StatusEncerramento { Encerrado = 1, Cancelado = 2, Abandonado = 3 }
 /// (Acrescimo: nenhum contrato acima mudou.)
 /// </summary>
 /// <param name="MercadosAnulados">Mercados anulados pela fonte (ex.: cancelado pelo provedor): as selecoes deles sao devolvidas. Null = nenhum.</param>
+/// <param name="SetsCasa">
+/// Tenis: sets vencidos pelo mandante (quem vence a partida e quem tem mais sets). No tenis, PlacarCasa e
+/// PlacarFora sao a contagem de GAMES de cada jogador (totais e handicaps de games); o vencedor NAO sai dos
+/// games (7-6 0-6 7-6 = 14 x 18 games, e vence quem fez 14). Null nos outros esportes. (Acrescimo.)
+/// </param>
+/// <param name="SetsFora">Tenis: sets vencidos pelo visitante. Null nos outros esportes.</param>
 /// <param name="EncerradoEm">Quando o jogo terminou, se a fonte informar.</param>
 public sealed record JogoEncerrado(
     FixtureId JogoId,
@@ -109,7 +125,9 @@ public sealed record JogoEncerrado(
     int PlacarFora,
     StatusEncerramento Status,
     IReadOnlyCollection<MarketId>? MercadosAnulados = null,
-    DateTimeOffset? EncerradoEm = null);
+    DateTimeOffset? EncerradoEm = null,
+    int? SetsCasa = null,
+    int? SetsFora = null);
 
 /// <summary>
 /// Fonte de resultados (fim de jogo), implementada pela Ingestao: hoje o encerrador do simulador ao

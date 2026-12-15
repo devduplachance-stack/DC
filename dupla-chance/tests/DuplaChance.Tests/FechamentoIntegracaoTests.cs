@@ -185,4 +185,119 @@ public sealed class FechamentoIntegracaoTests : IDisposable
         consulta.ResultadoLiquidado(_cliente, Inicio, Corte).Amount.Should().Be(0m);
         consulta.ResultadoLiquidado(_cliente, Corte, Corte.AddDays(7)).Amount.Should().Be(-100m);
     }
+
+    // ---------- direcao do dinheiro: resultado da casa (GGR) = stake - retorno ----------
+    // resultadoSemana e do CLIENTE (retorno - stake). O da casa e sempre o oposto: negativo na semana em
+    // que o cliente ganha. Estes testes travam o sinal.
+
+    private (decimal Cliente, decimal CasaBilhete, decimal CasaConsulta, FechamentoResultado Fechamento) Semana(
+        decimal odd, SettlementResult resultado)
+    {
+        _carteira.LiberarCredito(_cliente, new Money(100m), "credito:ggr");
+        var id = ApostarSimples("sel-ggr", odd, 100m);
+        Liquidar(id, "sel-ggr", resultado, Corte.AddDays(-1));
+        var consulta = new BilheteConsulta(_bancoBilhetes.Db);
+        var bilhete = _bancoBilhetes.Db.Bilhetes.Single(b => b.Id == id);
+        return (consulta.ResultadoLiquidado(_cliente, Inicio, Corte).Amount,
+            bilhete.ResultadoCasa!.Value,
+            consulta.ResultadoCasa(Inicio, Corte).Amount, // todos os clientes (so este aqui)
+            _fechamento.FecharSemana(_cliente, Inicio, Corte));
+    }
+
+    [Fact]
+    public void Cliente_ganha_24_50_entao_a_casa_fica_negativa_em_24_50()
+    {
+        // Linha de quarto meio ganha: 100 x (1.49 + 1) / 2 = 124,50 creditados.
+        var r = Semana(1.49m, SettlementResult.HalfWon);
+
+        r.Cliente.Should().Be(24.50m);
+        r.CasaBilhete.Should().Be(-24.50m);
+        r.CasaConsulta.Should().Be(-24.50m);
+        r.Fechamento.ResultadoSemana.Should().Be(24.50m);   // do cliente
+        r.Fechamento.ResultadoCasa.Should().Be(-24.50m);    // da casa: negativa
+        r.Fechamento.APagar.Should().Be(24.50m);            // a casa paga
+        r.Fechamento.PendenciaCriada.Should().BeNull();
+    }
+
+    [Fact]
+    public void Void_a_casa_fica_em_zero()
+    {
+        var r = Semana(2.00m, SettlementResult.Void);
+
+        r.Cliente.Should().Be(0m);
+        r.CasaBilhete.Should().Be(0m);
+        r.CasaConsulta.Should().Be(0m);
+        r.Fechamento.ResultadoSemana.Should().Be(0m);
+        r.Fechamento.ResultadoCasa.Should().Be(0m);
+        r.Fechamento.APagar.Should().Be(0m);
+        r.Fechamento.PendenciaCriada.Should().BeNull();
+    }
+
+    [Fact]
+    public void Cliente_perde_100_entao_a_casa_fica_positiva_em_100()
+    {
+        var r = Semana(2.00m, SettlementResult.Lost);
+
+        r.Cliente.Should().Be(-100m);
+        r.CasaBilhete.Should().Be(100m);
+        r.CasaConsulta.Should().Be(100m);
+        r.Fechamento.ResultadoSemana.Should().Be(-100m);
+        r.Fechamento.ResultadoCasa.Should().Be(100m);       // da casa: positiva
+        r.Fechamento.APagar.Should().Be(0m);
+        r.Fechamento.PendenciaCriada!.Valor.Should().Be(100m); // o cliente deve
+    }
+
+    [Fact]
+    public void Resultado_da_casa_soma_varios_clientes_e_e_o_oposto_da_soma_dos_clientes()
+    {
+        var outro = new ClientId(Guid.NewGuid());
+        _carteira.LiberarCredito(_cliente, new Money(100m), "credito:a");
+        _carteira.LiberarCredito(outro, new Money(50m), "credito:b");
+        var ganha = ApostarSimples("sel-ganha", 3.00m, 100m);          // cliente +200
+        _feed.Definir("sel-perde", 2.00m);
+        var perde = _aceitacao.Apostar(new BetSlipInput(outro, BetType.Simples,
+            [new(new FixtureId("jogo-sel-perde"), new MarketId("mkt-sel-perde"), new SelectionId("sel-perde"), 2.00m, 1)],
+            new Money(50m), "req-outro")).BetId!.Value.Value;          // outro -50
+        Liquidar(ganha, "sel-ganha", SettlementResult.Won, Corte.AddDays(-1));
+        Liquidar(perde, "sel-perde", SettlementResult.Lost, Corte.AddDays(-1));
+        var consulta = new BilheteConsulta(_bancoBilhetes.Db);
+
+        consulta.ResultadoCasa(Inicio, Corte).Amount.Should().Be(-150m); // -200 + 50
+        consulta.ResultadoCasa(Inicio, Corte, _cliente).Amount.Should().Be(-200m);
+        consulta.ResultadoCasa(Inicio, Corte, outro).Amount.Should().Be(50m);
+        (consulta.ResultadoLiquidado(_cliente, Inicio, Corte).Amount + consulta.ResultadoLiquidado(outro, Inicio, Corte).Amount)
+            .Should().Be(150m);
+    }
+
+    [Fact]
+    public void Empate_apurado_e_ganho_no_selo_mas_zero_no_fechamento_e_no_ggr()
+    {
+        // Multipla 100: perna ganha a 2.00 x meia-derrota (x0.5) = 100 de volta. O status e so o selo.
+        _carteira.LiberarCredito(_cliente, new Money(100m), "credito:empate");
+        _feed.Definir("sel-g", 2.00m);
+        _feed.Definir("sel-q", 1.90m);
+        var id = _aceitacao.Apostar(new BetSlipInput(_cliente, BetType.Multipla,
+            [
+                new(new FixtureId("jogo-g"), new MarketId("mkt-g"), new SelectionId("sel-g"), 2.00m, 1),
+                new(new FixtureId("jogo-q"), new MarketId("mkt-q"), new SelectionId("sel-q"), 1.90m, 1),
+            ],
+            new Money(100m), "req-empate")).BetId!.Value.Value;
+        _relogio.Agora = Corte.AddDays(-1);
+        _liquidacao.LiquidarBilhete(id, new Dictionary<SelectionId, SettlementResult>
+        {
+            [new SelectionId("sel-g")] = SettlementResult.Won,
+            [new SelectionId("sel-q")] = SettlementResult.HalfLost,
+        }, Corte.AddDays(-1));
+
+        var b = _bancoBilhetes.Db.Bilhetes.Single(x => x.Id == id);
+        b.Status.Should().Be(StatusBilhete.Ganho);
+        b.ValorPago.Should().Be(100m);
+        b.ResultadoCasa.Should().Be(0m);
+        new BilheteConsulta(_bancoBilhetes.Db).ResultadoCasa(Inicio, Corte).Amount.Should().Be(0m);
+        var f = _fechamento.FecharSemana(_cliente, Inicio, Corte);
+        f.ResultadoSemana.Should().Be(0m);
+        f.ResultadoCasa.Should().Be(0m);
+        f.APagar.Should().Be(0m);
+        f.PendenciaCriada.Should().BeNull();
+    }
 }

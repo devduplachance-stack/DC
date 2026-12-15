@@ -65,6 +65,7 @@ public sealed class IngestaoModule : IModule
                 o.UseNpgsql(config.GetConnectionString("Postgres"));
         });
         services.Configure<EscudosOpcoes>(config.GetSection(EscudosOpcoes.Secao));
+        services.Configure<FeedTenisOpcoes>(config.GetSection(FeedTenisOpcoes.Secao));
         services.Configure<TheSportsDbOpcoes>(config.GetSection(TheSportsDbOpcoes.Secao));
         services.AddHttpClient(TheSportsDbFonteEscudo.NomeHttpClient, (sp, http) =>
         {
@@ -294,7 +295,7 @@ public sealed class IngestaoModule : IModule
                 }
                 book.RemoverJogo(jogo); // marca encerrado mesmo fora do book: o feed nao o traz de volta
                 resultados.Publicar(new JogoEncerrado(jogo, req.PlacarCasa, req.PlacarFora, status,
-                    req.MercadosAnulados?.Select(m => new MarketId(m)).ToList(), agora));
+                    req.MercadosAnulados?.Select(m => new MarketId(m)).ToList(), agora, req.SetsCasa, req.SetsFora));
                 return TypedResults.Ok();
             })
                 .RequireAuthorization(new AuthorizeAttribute { Roles = Perfis.Gestao })
@@ -319,5 +320,10 @@ public sealed class IngestaoModule : IModule
 /// <summary>Dev: Selecao + Odd muda o preco; Mercado (ou a selecao dele) + MercadoAberto suspende/reabre.</summary>
 public sealed record SimularMudancaRequest(string? Selecao, string? Mercado, decimal? Odd, bool? MercadoAberto);
 
-/// <summary>Corpo do POST /api/ingestao/encerrar (dev). Status: Encerrado (padrao), Cancelado ou Abandonado.</summary>
-public sealed record EncerrarJogoRequest(string Jogo, int PlacarCasa, int PlacarFora, string? Status = null, List<string>? MercadosAnulados = null);
+/// <summary>
+/// Corpo do POST /api/ingestao/encerrar (dev). Status: Encerrado (padrao), Cancelado ou Abandonado. Tenis:
+/// placar = games de cada jogador e SetsCasa/SetsFora = sets (quem venceu a partida).
+/// </summary>
+public sealed record EncerrarJogoRequest(
+    string Jogo, int PlacarCasa, int PlacarFora, string? Status = null, List<string>? MercadosAnulados = null,
+    int? SetsCasa = null, int? SetsFora = null);

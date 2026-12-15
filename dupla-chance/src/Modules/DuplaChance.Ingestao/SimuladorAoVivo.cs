@@ -1,3 +1,5 @@
+using System.Globalization;
+using DuplaChance.Ingestao.TheOddsApi;
 using DuplaChance.Shared.Contracts;
 using DuplaChance.Shared.Domain;
 using Microsoft.Extensions.Hosting;
@@ -25,6 +27,13 @@ public sealed class SimuladorAoVivoOpcoes
     /// <summary>Quanto tempo o jogo fica ao vivo antes do encerrador fechar com o placar final.</summary>
     public double DuracaoMinSegundos { get; set; } = 180;
     public double DuracaoMaxSegundos { get; set; } = 360;
+
+    /// <summary>
+    /// Poe UM jogo de tenis (ATP, simulado) ao vivo, fora das vagas de Jogos: Vencedor, Total de games e
+    /// Handicap de games; ao encerrar, publica a contagem de games e os sets. Ligado por Feed:Tenis:Habilitado
+    /// (ver SimuladorAoVivo). Terminado um, entra outro (ids novos: o book nao reaproveita jogo encerrado).
+    /// </summary>
+    public bool Tenis { get; set; }
 }
 
 /// <summary>
@@ -70,12 +79,42 @@ public sealed class MotorAoVivo
         public DateTimeOffset EncerraEm;
         public DateTimeOffset? ReabreEm;
         public Evento? Pendente;
-        public int GolsCasa;
+        public int GolsCasa;   // tenis: games ja revelados de cada jogador
         public int GolsFora;
+        public PartidaTenis? Tenis;
+    }
+
+    /// <summary>
+    /// Partida de tenis sorteada no inicio (melhor de 3 sets, tie-break no 6-6) e revelada aos poucos ao
+    /// longo da duracao ao vivo. Games: true = game do mandante, na ordem.
+    /// </summary>
+    public sealed record PartidaTenis(IReadOnlyList<bool> Games, IReadOnlyList<(int Casa, int Fora)> Sets)
+    {
+        public DateTimeOffset Inicio { get; init; }
+        public int Revelados { get; set; }
+        public int ProximoRevelado { get; set; }
+        public int GamesCasa => Games.Count(g => g);
+        public int GamesFora => Games.Count - GamesCasa;
+        public int SetsCasa => Sets.Count(s => s.Casa > s.Fora);
+        public int SetsFora => Sets.Count - SetsCasa;
     }
 
     /// <summary>Lance que suspendeu os mercados; a reabertura desloca as odds de acordo.</summary>
-    public enum Evento { GolMandante, GolVisitante, Escanteio }
+    public enum Evento { GolMandante, GolVisitante, Escanteio, GamesMandante, GamesVisitante }
+
+    /// <summary>Jogo de tenis simulado: id "atp-sim-{n}", torneio ATP Finals (sport_key de tenis ATP).</summary>
+    public const string PrefixoJogoTenis = "atp-sim-";
+    public const string SportKeyTenis = "tennis_atp_finals";
+
+    private static readonly (string Casa, string Fora)[] DuplasTenis =
+    [
+        ("Rafael Moreira", "Nikolai Varga"),
+        ("Tomás Ferraz", "Jonas Lindqvist"),
+        ("Mateo Ruiz", "Kenji Arai"),
+        ("Lucas Duarte", "Pieter de Wit"),
+    ];
+
+    private int _tenisCriados;
 
     /// <param name="aoEncerrar">Encerrador: recebe o fim de jogo com o placar (FonteResultados.Publicar).</param>
     public MotorAoVivo(PriceBook book, Random sorte, SimuladorAoVivoOpcoes opcoes, Action<JogoEncerrado>? aoEncerrar = null)
@@ -98,6 +137,11 @@ public sealed class MotorAoVivo
         var book = _book.Listar();
         if (book.Count == 0)
             return; // seed ainda nao rodou
+        if (_op.Tenis && !_estados.Values.Any(e => e.Tenis is not null))
+        {
+            CriarJogoTenis(agora);
+            book = _book.Listar();
+        }
 
         // Jogo que saiu do book ou terminou por fora (ex.: rota de dev /encerrar): libera a vaga.
         foreach (var id in _estados.Keys.ToList())
@@ -152,8 +196,10 @@ public sealed class MotorAoVivo
     private void MarcarAoVivo(IReadOnlyList<JogoNoBook> book, DateTimeOffset agora)
     {
         // Os que ja estao ao vivo e, se faltar, os proximos agendados (jogo encerrado nao volta).
-        var escolhidos = book.Where(j => _estados.ContainsKey(j.Jogo.Id))
-            .Concat(book.Where(j => !_estados.ContainsKey(j.Jogo.Id) && !_encerrados.Contains(j.Jogo.Id)
+        // O jogo de tenis simulado fica fora das vagas (Jogos): ele ja nasce ao vivo, com os mercados dele.
+        var candidatos = book.Where(j => !(_estados.TryGetValue(j.Jogo.Id, out var e) && e.Tenis is not null)).ToList();
+        var escolhidos = candidatos.Where(j => _estados.ContainsKey(j.Jogo.Id))
+            .Concat(candidatos.Where(j => !_estados.ContainsKey(j.Jogo.Id) && !_encerrados.Contains(j.Jogo.Id)
                                     && j.Jogo.Status is FixtureStatus.Scheduled or FixtureStatus.Live))
             .Take(Math.Max(0, _op.Jogos))
             .ToList();
@@ -239,6 +285,140 @@ public sealed class MotorAoVivo
             [new Price(casa.Id, oddCasa, PriceState.Open, 1, agora), new Price(fora.Id, oddFora, PriceState.Open, 1, agora)]);
     }
 
+    /// <summary>
+    /// Poe no book um jogo de tenis ao vivo (0-0, comecando agora): Vencedor, Total de games e Handicap de
+    /// games (linha .5 e uma de quarto), com odds justas por Monte Carlo da propria partida (margem 6%). A
+    /// partida que vale e sorteada aqui e revelada aos poucos ate o encerramento.
+    /// </summary>
+    private void CriarJogoTenis(DateTimeOffset agora)
+    {
+        var n = ++_tenisCriados;
+        var (casa, fora) = DuplasTenis[(n - 1) % DuplasTenis.Length];
+        var id = new FixtureId($"{PrefixoJogoTenis}{n}");
+        var forca = 0.42 + _sorte.NextDouble() * 0.16; // chance do mandante em cada game
+
+        var mc = new Random(_sorte.Next());
+        var amostras = Enumerable.Range(0, 3000).Select(_ => SimularPartida(mc, forca)).ToList();
+        var partida = SimularPartida(_sorte, forca);
+
+        var jogo = new Fixture(id, $"simulado:{SportKeyTenis}", casa, fora, agora, FixtureStatus.Live,
+            Liga: LigasTheOddsApi.NomeTorneioAtp(SportKeyTenis));
+        var mercados = new List<Market>();
+        var selecoes = new List<Selection>();
+        var precos = new List<Price>();
+        void Mercado(string tipo, string nome, params (string Id, string Rotulo, decimal Odd)[] opcoes)
+        {
+            var mercadoId = new MarketId($"{id.Value}:{tipo}");
+            mercados.Add(new Market(mercadoId, id, tipo, nome, PriceState.Open, AoVivo: true));
+            foreach (var o in opcoes)
+            {
+                var selecaoId = new SelectionId($"{mercadoId.Value}:{o.Id}");
+                selecoes.Add(new Selection(selecaoId, mercadoId, o.Rotulo));
+                precos.Add(new Price(selecaoId, o.Odd, PriceState.Open, 1, agora));
+            }
+        }
+
+        var pCasa = amostras.Count(a => a.SetsCasa > a.SetsFora) / (double)amostras.Count;
+        Mercado(TheOddsApiMapeador.TipoVencedorTenis, "Vencedor",
+            ("casa", casa, OddComMargem(pCasa)), ("fora", fora, OddComMargem(1 - pCasa)));
+
+        // Total de games: linha .5 mais equilibrada em volta da mediana.
+        var totais = amostras.Select(a => (double)a.Games.Count).ToList();
+        var linhaTotal = MaisEquilibrada(totais, Mediana(totais), (v, x) => v - x);
+        var lt = LinhaTexto(linhaTotal);
+        Mercado($"total_games_{lt}", $"Total de games {lt}",
+            ("mais", $"Mais de {lt} games", OddJusta(totais, linhaTotal, (v, x) => v - x)),
+            ("menos", $"Menos de {lt} games", OddJusta(totais, linhaTotal, (v, x) => x - v)));
+
+        // Handicap de games do mandante: a .5 mais equilibrada e uma de quarto (+0.25 sobre ela).
+        var margens = amostras.Select(a => (double)(a.GamesCasa - a.GamesFora)).ToList();
+        var linhaHcp = MaisEquilibrada(margens, -Mediana(margens), (d, x) => d + x);
+        foreach (var l in new[] { linhaHcp, linhaHcp + 0.25m })
+        {
+            string lm = LinhaComSinal(l), lv = LinhaComSinal(-l);
+            Mercado($"handicap_games_{lm}", $"Handicap de games ({casa} {lm})",
+                ("casa", $"{casa} {lm} games", OddJusta(margens, l, (d, x) => d + x)),
+                ("fora", $"{fora} {lv} games", OddJusta(margens, l, (d, x) => -d - x)));
+        }
+
+        _book.Atualizar(new LoteOdds([jogo], mercados, selecoes, precos), agora);
+        _estados[id] = new EstadoJogo
+        {
+            ProximoMovimento = agora + Entre(_op.MovimentoMinSegundos, _op.MovimentoMaxSegundos),
+            ProximoEvento = agora + Entre(_op.EventoMinSegundos, _op.EventoMaxSegundos),
+            EncerraEm = agora + Entre(_op.DuracaoMinSegundos, _op.DuracaoMaxSegundos),
+            Tenis = partida with { Inicio = agora },
+        };
+    }
+
+    /// <summary>
+    /// Melhor de 3 sets; set a 6 com 2 de vantagem, tie-break (vale 1 game, 7-6) no 6-6. Cada game e do
+    /// mandante com chance `forca` (independentes: simples, mas da totais e margens plausiveis, ~18-30 games).
+    /// </summary>
+    public static PartidaTenis SimularPartida(Random sorte, double forca)
+    {
+        var games = new List<bool>();
+        var sets = new List<(int, int)>();
+        int setsC = 0, setsF = 0;
+        while (setsC < 2 && setsF < 2)
+        {
+            int c = 0, f = 0;
+            while (!((c >= 6 || f >= 6) && Math.Abs(c - f) >= 2) && !(c == 7 || f == 7))
+            {
+                var doMandante = sorte.NextDouble() < forca;
+                games.Add(doMandante);
+                if (doMandante) c++; else f++;
+            }
+            sets.Add((c, f));
+            if (c > f) setsC++; else setsF++;
+        }
+        return new PartidaTenis(games, sets);
+    }
+
+    private const double RetornoComMargem = 1 / 1.06;
+
+    private static decimal OddComMargem(double p)
+        => Math.Clamp(Math.Round((decimal)(RetornoComMargem / Math.Clamp(p, 0.02, 0.98)), 2), OddMinima, 50m);
+
+    /// <summary>
+    /// Odd justa (com a margem) de uma selecao de linha: em cada amostra, a margem(valor, x) &gt; 0 ganha, = 0
+    /// devolve, &lt; 0 perde; linha de quarto em duas metades (linha -/+ 0.25), como a liquidacao.
+    /// </summary>
+    private static decimal OddJusta(IReadOnlyList<double> valores, decimal linha, Func<double, double, double> margem)
+    {
+        var quarto = linha * 2 != decimal.Truncate(linha * 2);
+        double[] metades = quarto ? [(double)(linha - 0.25m), (double)(linha + 0.25m)] : [(double)linha, (double)linha];
+        double ganha = 0, devolve = 0;
+        foreach (var v in valores)
+            foreach (var x in metades)
+            {
+                var m = margem(v, x);
+                if (m > 0) ganha += 0.5; else if (m == 0) devolve += 0.5;
+            }
+        ganha /= valores.Count;
+        devolve /= valores.Count;
+        return ganha <= 0.01 ? 50m : Math.Clamp(Math.Round((decimal)((RetornoComMargem - devolve) / ganha), 2), OddMinima, 50m);
+    }
+
+    /// <summary>Linha .5 (perto do centro) com a chance de ganhar mais perto de 50%.</summary>
+    private static decimal MaisEquilibrada(IReadOnlyList<double> valores, double centro, Func<double, double, double> margem)
+    {
+        var baseLinha = Math.Floor(centro) + 0.5;
+        return new[] { baseLinha - 1, baseLinha, baseLinha + 1 }
+            .OrderBy(x => Math.Abs(valores.Count(v => margem(v, x) > 0) / (double)valores.Count - 0.5))
+            .Select(x => (decimal)x)
+            .First();
+    }
+
+    private static double Mediana(IReadOnlyList<double> valores)
+    {
+        var o = valores.OrderBy(v => v).ToList();
+        return o[o.Count / 2];
+    }
+
+    private static string LinhaTexto(decimal l) => l.ToString("0.0#", CultureInfo.InvariantCulture);
+    private static string LinhaComSinal(decimal l) => l > 0 ? $"+{LinhaTexto(l)}" : LinhaTexto(l);
+
     private static double Poisson(double lambda, int k)
     {
         var p = Math.Exp(-lambda);
@@ -268,7 +448,17 @@ public sealed class MotorAoVivo
     private void Suspender(List<MercadoNoBook> mercados, EstadoJogo e, DateTimeOffset agora)
     {
         var r = _sorte.NextDouble();
-        e.Pendente = r < 0.25 ? Evento.GolMandante : r < 0.45 ? Evento.GolVisitante : Evento.Escanteio;
+        if (e.Tenis is { } t)
+        {
+            // Tenis: o lance e o bloco de games ate o ponto da partida que o relogio alcancou (ao menos 1).
+            var total = t.Games.Count;
+            var progresso = Math.Clamp((agora - t.Inicio) / (e.EncerraEm - t.Inicio), 0, 1);
+            t.ProximoRevelado = Math.Min(total, Math.Max(t.Revelados + 1, (int)Math.Round(progresso * total)));
+            var doBloco = t.Games.Skip(t.Revelados).Take(t.ProximoRevelado - t.Revelados).ToList();
+            e.Pendente = doBloco.Count(g => g) >= doBloco.Count(g => !g) ? Evento.GamesMandante : Evento.GamesVisitante;
+        }
+        else
+            e.Pendente = r < 0.25 ? Evento.GolMandante : r < 0.45 ? Evento.GolVisitante : Evento.Escanteio;
         e.ReabreEm = agora + Entre(_op.SuspensaoMinSegundos, _op.SuspensaoMaxSegundos);
         _book.Atualizar(new LoteOdds([], mercados.Select(m => m.Mercado with { Estado = PriceState.Suspended }).ToList(), [], []), agora);
     }
@@ -284,7 +474,11 @@ public sealed class MotorAoVivo
         _encerrados.Add(jogo.Jogo.Id);
         _book.Atualizar(new LoteOdds([jogo.Jogo with { Status = FixtureStatus.Finished }], [], [], []), agora);
         _book.RemoverJogo(jogo.Jogo.Id);
-        _aoEncerrar?.Invoke(new JogoEncerrado(jogo.Jogo.Id, e.GolsCasa, e.GolsFora, StatusEncerramento.Encerrado, EncerradoEm: agora));
+        // Tenis: o placar e a contagem de GAMES da partida inteira, com os sets (quem venceu).
+        _aoEncerrar?.Invoke(e.Tenis is { } t
+            ? new JogoEncerrado(jogo.Jogo.Id, t.GamesCasa, t.GamesFora, StatusEncerramento.Encerrado, EncerradoEm: agora,
+                SetsCasa: t.SetsCasa, SetsFora: t.SetsFora)
+            : new JogoEncerrado(jogo.Jogo.Id, e.GolsCasa, e.GolsFora, StatusEncerramento.Encerrado, EncerradoEm: agora));
     }
 
     /// <summary>Reabre os mercados com as odds deslocadas pelo evento, no mesmo lote (um delta so).</summary>
@@ -292,6 +486,12 @@ public sealed class MotorAoVivo
     {
         if (e.Pendente == Evento.GolMandante) e.GolsCasa++;
         if (e.Pendente == Evento.GolVisitante) e.GolsFora++;
+        if (e.Tenis is { } t)
+        {
+            t.Revelados = Math.Max(t.Revelados, t.ProximoRevelado);
+            e.GolsCasa = t.Games.Take(t.Revelados).Count(g => g);
+            e.GolsFora = t.Revelados - e.GolsCasa;
+        }
         var precos = new List<Price>();
         foreach (var m in mercados)
         {
@@ -316,6 +516,13 @@ public sealed class MotorAoVivo
         var forte = 0.10 + _sorte.NextDouble() * 0.10;
         int Indice(string sufixo) => m.Selecoes.ToList().FindIndex(s => s.Selecao.Id.Value.EndsWith(":" + sufixo, StringComparison.Ordinal));
 
+        if (evento is Evento.GamesMandante or Evento.GamesVisitante)
+        {
+            // Tenis: quem levou o bloco de games encurta no vencedor e no handicap de games.
+            var tipo = m.Mercado.Tipo;
+            if (tipo == TheOddsApiMapeador.TipoVencedorTenis || tipo.StartsWith("handicap_games_", StringComparison.Ordinal))
+                return (Indice(evento == Evento.GamesMandante ? "casa" : "fora"), forte);
+        }
         if (evento is Evento.GolMandante or Evento.GolVisitante)
         {
             var tipo = m.Mercado.Tipo;
@@ -378,8 +585,12 @@ public sealed class SimuladorAoVivo : BackgroundService
     private readonly ILogger<SimuladorAoVivo> _log;
 
     public SimuladorAoVivo(
-        PriceBook book, TimeProvider relogio, IOptions<SimuladorAoVivoOpcoes> opcoes, FonteResultados resultados, ILogger<SimuladorAoVivo> log)
+        PriceBook book, TimeProvider relogio, IOptions<SimuladorAoVivoOpcoes> opcoes, FonteResultados resultados, ILogger<SimuladorAoVivo> log,
+        IOptions<FeedTenisOpcoes>? tenis = null)
     {
+        // Feed:Tenis:Habilitado tambem liga o jogo de tenis simulado.
+        if (tenis?.Value.Habilitado == true)
+            opcoes.Value.Tenis = true;
         _motor = new MotorAoVivo(book, new Random(), opcoes.Value, resultados.Publicar);
         _relogio = relogio;
         _passo = TimeSpan.FromSeconds(Math.Max(0.2, opcoes.Value.PassoSegundos));

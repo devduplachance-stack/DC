@@ -14,12 +14,16 @@ namespace DuplaChance.Carteira;
 /// </summary>
 public sealed record FechamentoResultado(
     bool Fechou,
-    decimal ResultadoSemana,       // premio - stake dos bilhetes liquidados na semana; negativo = cliente deve
+    decimal ResultadoSemana,       // RESULTADO DO CLIENTE: retorno - stake dos bilhetes liquidados na semana; negativo = cliente deve
     decimal SomaAbertos,           // stakes dos bilhetes ainda abertos no corte (reservas preservadas)
     decimal SaldoAposCorte,        // saldo do livro-caixa depois da zeragem: -SomaAbertos
     Pendencia? PendenciaCriada,    // so quando o cliente ficou devendo
     decimal APagar,                // o que a casa paga por Pix, fora da plataforma
-    EstadoConta NovoEstado);
+    EstadoConta NovoEstado)
+{
+    /// <summary>Resultado da CASA (GGR) na semana deste cliente: o oposto do resultado do cliente.</summary>
+    public decimal ResultadoCasa => -ResultadoSemana;
+}
 
 /// <summary>
 /// Resultado da quitacao de pendencia: estado da conta depois, valor e quantidade quitados, ou o
@@ -163,7 +167,8 @@ public sealed class FechamentoService
         {
             ["inicioSemana"] = inicio.ToUniversalTime().ToString("O", CultureInfo.InvariantCulture),
             ["corte"] = corte.ToString("O", CultureInfo.InvariantCulture),
-            ["resultado"] = DetalheAuditoria.Dinheiro(r.ResultadoSemana),
+            ["resultado"] = DetalheAuditoria.Dinheiro(r.ResultadoSemana),       // do cliente
+            ["resultadoCasa"] = DetalheAuditoria.Dinheiro(r.ResultadoCasa),   // GGR: o oposto
             ["aPagar"] = DetalheAuditoria.Dinheiro(r.APagar),
             ["somaAbertos"] = DetalheAuditoria.Dinheiro(r.SomaAbertos),
             ["estadoFinal"] = r.NovoEstado.ToString(),

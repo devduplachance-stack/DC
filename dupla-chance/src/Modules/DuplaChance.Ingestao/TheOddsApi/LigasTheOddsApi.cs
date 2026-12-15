@@ -77,11 +77,59 @@ public static class LigasTheOddsApi
     private static readonly Dictionary<string, LigaTheOddsApi> PorSlugMapa =
         Todas.ToDictionary(l => l.Slug, StringComparer.Ordinal);
 
+    /// <summary>
+    /// Liga do sport_key: as do mapa e, dinamicamente, qualquer torneio ATP ("tennis_atp_*": as chaves
+    /// de tenis sao sazonais, uma por torneio, entao nao ha lista fixa). Tenis: sem pais, sem escudo.
+    /// </summary>
     public static LigaTheOddsApi? DoSport(string? sportKey)
-        => sportKey is not null && PorSportKey.TryGetValue(sportKey.Trim(), out var l) ? l : null;
+    {
+        if (sportKey is null) return null;
+        var k = sportKey.Trim();
+        if (PorSportKey.TryGetValue(k, out var l)) return l;
+        return Esportes.DoSportKey(k) == Esportes.Tenis ? TorneioAtp(k) : null;
+    }
 
+    /// <summary>
+    /// Gate dos badges de liga: so as ligas do mapa. Torneio de tenis nao resolve aqui (a camada de
+    /// escudos ignora tenis: jogadores, nao times, e nenhum badge).
+    /// </summary>
     public static LigaTheOddsApi? PorSlug(string? slug)
         => slug is not null && PorSlugMapa.TryGetValue(slug, out var l) ? l : null;
+
+    // Nomes de exibicao dos torneios ATP conhecidos (Grand Slams masculinos, Finals e Masters 1000).
+    // Outros: title-case da chave ("tennis_atp_qatar_open" -> "Qatar Open").
+    private static readonly Dictionary<string, string> NomesAtp = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["tennis_atp_aus_open_singles"] = "Australian Open",
+        ["tennis_atp_french_open"] = "Roland Garros",
+        ["tennis_atp_wimbledon"] = "Wimbledon",
+        ["tennis_atp_us_open"] = "US Open",
+        ["tennis_atp_finals"] = "ATP Finals",
+        ["tennis_atp_indian_wells"] = "Masters 1000 de Indian Wells",
+        ["tennis_atp_miami_open"] = "Masters 1000 de Miami",
+        ["tennis_atp_monte_carlo_masters"] = "Masters 1000 de Monte Carlo",
+        ["tennis_atp_madrid_open"] = "Masters 1000 de Madri",
+        ["tennis_atp_italian_open"] = "Masters 1000 de Roma",
+        ["tennis_atp_canadian_open"] = "Masters 1000 do Canadá",
+        ["tennis_atp_cincinnati_open"] = "Masters 1000 de Cincinnati",
+        ["tennis_atp_shanghai_masters"] = "Masters 1000 de Xangai",
+        ["tennis_atp_paris_masters"] = "Masters 1000 de Paris",
+    };
+
+    /// <summary>Torneio ATP: Pais null, Slug = sport_key, sem id do TheSportsDB nem badge.</summary>
+    private static LigaTheOddsApi TorneioAtp(string sportKey)
+        => new(sportKey, NomeTorneioAtp(sportKey), Pais: null, Slug: sportKey, IdTheSportsDb: null, BadgeUrlOverride: null);
+
+    /// <summary>Nome do torneio: o do mapa ou o title-case do que vem depois de "tennis_atp_".</summary>
+    public static string NomeTorneioAtp(string sportKey)
+    {
+        if (NomesAtp.TryGetValue(sportKey, out var nome)) return nome;
+        var resto = sportKey.Length > Esportes.PrefixoTenisAtp.Length ? sportKey[Esportes.PrefixoTenisAtp.Length..] : sportKey;
+        var palavras = resto.Split('_', StringSplitOptions.RemoveEmptyEntries)
+            .Select(p => p.Length <= 1 ? p.ToUpperInvariant() : char.ToUpperInvariant(p[0]) + p[1..].ToLowerInvariant());
+        var titulo = string.Join(' ', palavras);
+        return titulo.Length > 0 ? titulo : "ATP";
+    }
 }
 
 /// <summary>Gate dos badges de liga a partir do mapa da The Odds API.</summary>

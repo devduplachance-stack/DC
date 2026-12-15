@@ -32,7 +32,11 @@ public sealed record BloqueioResposta(
 /// <summary>Corpo de POST /api/carteira/{clienteId}/bloquear (motivo obrigatorio) e /desbloquear (opcional).</summary>
 public sealed record MotivoRequest(string? Motivo);
 
-/// <summary>Resultado do fechamento de uma semana do cliente.</summary>
+/// <summary>
+/// Resultado do fechamento de uma semana do cliente. ResultadoSemana e o RESULTADO DO CLIENTE (retorno -
+/// stake; positivo = a casa paga APagar). ResultadoCasa e o da casa (GGR), sempre o oposto: negativo na
+/// semana em que o cliente ganha.
+/// </summary>
 public sealed record FechamentoResposta(
     Guid ClienteId,
     DateTimeOffset InicioSemana,
@@ -44,7 +48,8 @@ public sealed record FechamentoResposta(
     decimal SomaAbertos,
     decimal SaldoAposCorte,
     PendenciaResposta? Pendencia,
-    string NovoEstado);
+    string NovoEstado,
+    decimal ResultadoCasa = 0m);
 
 /// <summary>Pendencia criada no fechamento (cliente ficou devendo).</summary>
 public sealed record PendenciaResposta(

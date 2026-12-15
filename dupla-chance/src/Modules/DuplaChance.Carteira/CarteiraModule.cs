@@ -200,7 +200,8 @@ public sealed class CarteiraModule : IModule
                 r.PendenciaCriada is { } p
                     ? new PendenciaResposta(p.Id, p.Valor, p.CriadaEm, p.Prazo, p.Status.ToString())
                     : null,
-                r.NovoEstado.ToString()));
+                r.NovoEstado.ToString(),
+                r.ResultadoCasa));
         }).WithTags("Carteira (dev)");
 
         // So em dev: dispara o vencimento de pendencias, o que em producao e um job agendado (por isso

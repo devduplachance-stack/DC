@@ -174,6 +174,12 @@ namespace DuplaChance.Orquestrador.Migrations
                     b.Property<DateTimeOffset>("RegistradoEm")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<int?>("SetsCasa")
+                        .HasColumnType("integer");
+
+                    b.Property<int?>("SetsFora")
+                        .HasColumnType("integer");
+
                     b.Property<string>("Status")
                         .IsRequired()
                         .HasMaxLength(20)

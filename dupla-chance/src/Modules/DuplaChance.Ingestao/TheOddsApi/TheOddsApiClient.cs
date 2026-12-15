@@ -53,6 +53,13 @@ public sealed class TheOddsApiClient
     public int? CotaRestante => CotaAtual?.Restante;
 
     /// <summary>
+    /// GET /sports/?all=true: todos os sports, ativos ou nao (o chamador filtra por active). Nao gasta
+    /// cota na The Odds API. Usado para descobrir os torneios ATP em andamento (chaves sazonais).
+    /// </summary>
+    public async Task<IReadOnlyList<OaSport>> SportsAsync(CancellationToken ct = default)
+        => await GetAsync<List<OaSport>>("sports/", "all=true", ct) ?? [];
+
+    /// <summary>
     /// GET /sports/{sport}/odds/?regions&amp;markets&amp;oddsFormat&amp;dateFormat=iso: odds dos jogos
     /// futuros (e dos em andamento, que o book fecha pelo inicio). Custo = mercados x regioes.
     /// </summary>
