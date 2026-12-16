@@ -25,6 +25,13 @@ public sealed class VitrineOpcoes
     /// </summary>
     public decimal TetoGenerosidadeTurbinada { get; set; } = 0.05m;
 
+    /// <summary>
+    /// Intervalo minimo entre dois calculos das ofertas (turbinadas + sugeridas). Com o feed ao vivo o book muda varias
+    /// vezes por segundo: dentro do intervalo serve o retrato anterior (seguro: o aceite confere a versao de cada preco)
+    /// e recalcula ao fim dele. 0 = recalcula a cada ciclo.
+    /// </summary>
+    public int IntervaloMinimoRecalculoSegundos { get; set; } = 5;
+
     /// <summary>Quantas turbinadas (uma por jogo, os jogos de destaque da whitelist).</summary>
     public int MaxTurbinadas { get; set; } = 4;
 

@@ -46,7 +46,8 @@ public sealed class IngestaoModule : IModule
         services.Configure<Vitrine.VitrineOpcoes>(config.GetSection(Vitrine.VitrineOpcoes.Secao));
         services.AddSingleton<Vitrine.MontadorTurbinadas>(sp => new Vitrine.MontadorTurbinadas(
             sp.GetRequiredService<PriceBook>(), sp.GetRequiredService<PriceBookOddsPort>(), sp.GetRequiredService<CriarApostaService>(),
-            sp.GetRequiredService<TimeProvider>(), sp.GetRequiredService<IOptions<Vitrine.VitrineOpcoes>>(), config));
+            sp.GetRequiredService<TimeProvider>(), sp.GetRequiredService<IOptions<Vitrine.VitrineOpcoes>>(), config, aquecer: true));
+        services.AddSingleton<Vitrine.CatalogoVitrine>();
         services.AddSingleton<ITurbinadasPort>(sp => sp.GetRequiredService<Vitrine.MontadorTurbinadas>());
         services.AddSingleton<ISugestaoJogoPort>(sp => sp.GetRequiredService<Vitrine.MontadorTurbinadas>());
 
@@ -256,9 +257,28 @@ public sealed class IngestaoModule : IModule
                 return r.Cotacao is null ? TypedResults.UnprocessableEntity(corpo) : TypedResults.Ok(corpo);
             }).WithTags("Ingestao");
 
-        endpoints.MapGet("/api/ingestao/precos", Ok<List<PrecosJogoResposta>> (PriceBook book, PriceBookOddsPort odds, IServiceProvider sp) =>
+        // Filtros opcionais (aditivos; sem nenhum = o board inteiro, como antes): esporte, liga (id do catalogo), jogo
+        // (repetivel), destaque (os jogos em destaque do esporte, regra do CatalogoVitrine), limite/offset (paginacao).
+        endpoints.MapGet("/api/ingestao/precos", Ok<List<PrecosJogoResposta>> (PriceBook book, PriceBookOddsPort odds, Vitrine.CatalogoVitrine catalogo, IServiceProvider sp,
+            string? esporte, string? liga, [Microsoft.AspNetCore.Mvc.FromQuery] string[]? jogo, bool? destaque, int? limite, int? offset) =>
+        {
             // Jogo encerrado ou abandonado nao e vitrine: sai da lista. (Os bilhetes guardam os nomes no aceite.)
-            TypedResults.Ok(book.Listar().Where(j => j.Jogo.Status is not (FixtureStatus.Finished or FixtureStatus.Abandoned)).Select(j => new PrecosJogoResposta(
+            IEnumerable<JogoNoBook> jogos = book.Listar().Where(j => j.Jogo.Status is not (FixtureStatus.Finished or FixtureStatus.Abandoned));
+            if (jogo is { Length: > 0 })
+            {
+                var ids = jogo.SelectMany(x => x.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)).ToHashSet(StringComparer.Ordinal);
+                jogos = jogos.Where(j => ids.Contains(j.Jogo.Id.Value));
+            }
+            if (!string.IsNullOrWhiteSpace(esporte)) jogos = jogos.Where(j => Esportes.DoJogo(j.Jogo) == esporte);
+            if (!string.IsNullOrWhiteSpace(liga)) jogos = jogos.Where(j => Vitrine.CatalogoVitrine.LigaId(j.Jogo) == liga);
+            if (destaque == true)
+            {
+                var ids = catalogo.Destaque(string.IsNullOrWhiteSpace(esporte) ? Esportes.Futebol : esporte, Math.Clamp(limite ?? 6, 1, 50)).ToHashSet();
+                jogos = jogos.Where(j => ids.Contains(j.Jogo.Id));
+            }
+            if (offset is > 0) jogos = jogos.Skip(offset.Value);
+            if (limite is > 0) jogos = jogos.Take(Math.Min(limite.Value, 1000));
+            return TypedResults.Ok(jogos.Select(j => new PrecosJogoResposta(
                 j.Jogo.Id.Value,
                 j.Jogo.Mandante,
                 j.Jogo.Visitante,
@@ -287,7 +307,8 @@ public sealed class IngestaoModule : IModule
                 Esportes.DoJogo(j.Jogo),
                 // Ao vivo real (odds-api.io WS): placar e relogio; null sem o WebSocket ou fora do ao vivo.
                 sp.GetService<IEstadoAoVivo>()?.Obter(j.Jogo.Id) is { } av ? new AoVivoResposta(av.PlacarCasa, av.PlacarFora, av.Minuto, av.SegundosJogados, av.RelogioRodando, av.Suspenso) : null,
-                Esportes.SportKey(j.Jogo))).ToList()))
+                Esportes.SportKey(j.Jogo))).ToList());
+        })
             .AllowAnonymous()
             .WithTags("Ingestao");
 
@@ -295,6 +316,35 @@ public sealed class IngestaoModule : IModule
         // vigentes, montadas por regra sobre o book. O aceite honra a odd turbinada pelo id da oferta.
         endpoints.MapGet("/api/vitrine", Ok<VitrineResposta> (IOptions<Vitrine.VitrineOpcoes> opcoes, ITurbinadasPort turbinadas, PriceBook book) =>
             TypedResults.Ok(new VitrineResposta(opcoes.Value.LigasEfetivas(), turbinadas.Vigentes().Select(o => RespostaOferta(o, book)).ToList())))
+            .AllowAnonymous()
+            .WithTags("Vitrine");
+
+        // Catalogo da vitrine (publico), por ciclo do book: menu de esportes, landing por esporte, ligas e busca.
+        endpoints.MapGet("/api/vitrine/esportes", Ok<List<EsporteResposta>> (Vitrine.CatalogoVitrine catalogo) =>
+                TypedResults.Ok(catalogo.Contagens().Select(c => new EsporteResposta(c.Key, c.Value)).ToList()))
+            .AllowAnonymous()
+            .WithTags("Vitrine");
+
+        endpoints.MapGet("/api/vitrine/esporte/{esporte}", Results<Ok<LandingEsporteResposta>, NotFound> (string esporte, Vitrine.CatalogoVitrine catalogo, ITurbinadasPort turbinadas, PriceBook book) =>
+            {
+                var contagens = catalogo.Contagens();
+                if (!contagens.TryGetValue(esporte, out var quantidade)) return TypedResults.NotFound();
+                return TypedResults.Ok(new LandingEsporteResposta(esporte, quantidade,
+                    catalogo.LigasPopulares(esporte).Select(Liga).ToList(),
+                    esporte == Esportes.Futebol ? turbinadas.Vigentes().Select(o => RespostaOferta(o, book)).ToList() : [],
+                    catalogo.Destaque(esporte).Select(j => j.Value).ToList(),
+                    catalogo.AoVivo(esporte)));
+            })
+            .AllowAnonymous()
+            .WithTags("Vitrine");
+
+        endpoints.MapGet("/api/vitrine/ligas", Ok<List<LigaResposta>> (Vitrine.CatalogoVitrine catalogo, string? esporte) =>
+                TypedResults.Ok(catalogo.Ligas(string.IsNullOrWhiteSpace(esporte) ? Esportes.Futebol : esporte).Select(Liga).ToList()))
+            .AllowAnonymous()
+            .WithTags("Vitrine");
+
+        endpoints.MapGet("/api/vitrine/busca", Ok<List<ResultadoBuscaResposta>> (Vitrine.CatalogoVitrine catalogo, string? q, int? limite) =>
+                TypedResults.Ok(catalogo.Buscar(q, limite ?? 20).Select(r => new ResultadoBuscaResposta(r.Tipo, r.Id, r.Titulo, r.Subtitulo, r.Inicio, r.Esporte)).ToList()))
             .AllowAnonymous()
             .WithTags("Vitrine");
 
@@ -437,6 +487,8 @@ public sealed class IngestaoModule : IModule
         // Com ETag, o If-None-Match do navegador recebe 304 sem corpo.
         return Results.File(escudo.Bytes, escudo.ContentType, entityTag: EntityTagHeaderValue.Parse(escudo.ETag));
     }
+
+    private static LigaResposta Liga(Vitrine.LigaDoCatalogo l) => new(l.Id, l.Nome, l.Pais, l.LogoUrl, l.Esporte, l.Quantidade);
 
     private static OfertaTurbinadaResposta RespostaOferta(OfertaTurbinada o, PriceBook book) => new(
         o.Id, o.Titulo, o.Criterio, o.OddOriginal, o.OddTurbinada, o.Fator, o.ValorMaximo,

@@ -90,3 +90,19 @@ public sealed record CotacaoCriarApostaResposta(
             c.Pernas.Select(p => new PernaCriarApostaResposta(p.SelectionId.Value, p.MarketId.Value, p.NomeMercado, p.Rotulo, p.OddReferencia)).ToList(),
             null);
 }
+
+/// <summary>Esporte do menu: Quantidade = 0 fica "em breve" no front.</summary>
+public sealed record EsporteResposta(string Esporte, int Quantidade);
+
+/// <summary>Liga para navegar. Id vai em /api/ingestao/precos?liga= (sport_key, ou "liga:{pais}|{liga}" sem ele).</summary>
+public sealed record LigaResposta(string Id, string Nome, string? Pais, string? LogoUrl, string Esporte, int Quantidade);
+
+/// <summary>
+/// Landing de um esporte: ligas populares, Odds Turbinadas (so futebol) e os ids dos jogos em destaque (os precos vem de
+/// /api/ingestao/precos?jogo=...). Nada de board inteiro.
+/// </summary>
+public sealed record LandingEsporteResposta(string Esporte, int Quantidade, IReadOnlyList<LigaResposta> LigasPopulares,
+    IReadOnlyList<OfertaTurbinadaResposta> Turbinadas, IReadOnlyList<string> Destaque, int AoVivo);
+
+/// <summary>Resultado da busca: Tipo "jogo" (Id = jogo, abre a pagina do jogo) ou "liga" (Id = liga, abre os jogos dela).</summary>
+public sealed record ResultadoBuscaResposta(string Tipo, string Id, string Titulo, string? Subtitulo, DateTimeOffset? Inicio, string Esporte);

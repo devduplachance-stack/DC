@@ -142,6 +142,75 @@ public sealed class AutorizacaoHttpTests
     }
 
     [Fact]
+    public async Task As_rotas_da_vitrine_servem_do_cache_sem_rodar_o_modelo_por_request()
+    {
+        var montador = (DuplaChance.Ingestao.Vitrine.MontadorTurbinadas)_api.Servicos.GetService(typeof(DuplaChance.Ingestao.Vitrine.MontadorTurbinadas))!;
+        var book = (DuplaChance.Ingestao.PriceBook)_api.Servicos.GetService(typeof(DuplaChance.Ingestao.PriceBook))!;
+        var jogos = (await ApiFixture.LerAsync(await _api.Http().GetAsync("/api/ingestao/precos"))).EnumerateArray()
+            .Select(j => j.GetProperty("jogo").GetString()!).ToList();
+        (await _api.Http().GetAsync("/api/vitrine")).StatusCode.Should().Be(HttpStatusCode.OK);
+
+        var (ciclo, recalculos) = (book.Ciclo, montador.Recalculos);
+        for (var i = 0; i < 10; i++)
+        {
+            (await _api.Http().GetAsync("/api/vitrine")).StatusCode.Should().Be(HttpStatusCode.OK);
+            (await _api.Http().GetAsync("/api/vitrine/esporte/futebol")).StatusCode.Should().Be(HttpStatusCode.OK);
+            foreach (var jogo in jogos)
+                (await _api.Http().GetAsync($"/api/vitrine/jogos/{Uri.EscapeDataString(jogo)}/sugerida")).StatusCode
+                    .Should().BeOneOf(HttpStatusCode.OK, HttpStatusCode.NoContent);
+        }
+
+        // Um recalculo por ciclo do feed (+1 de um pre-calculo que ja estivesse agendado), nunca um por request.
+        (montador.Recalculos - recalculos).Should().BeLessThanOrEqualTo(book.Ciclo - ciclo + 1);
+    }
+
+    [Fact]
+    public async Task Catalogo_da_vitrine_e_publico_menu_landing_ligas_e_busca()
+    {
+        var esportes = (await ApiFixture.LerAsync(await _api.Http().GetAsync("/api/vitrine/esportes"))).EnumerateArray()
+            .ToDictionary(e => e.GetProperty("esporte").GetString()!, e => e.GetProperty("quantidade").GetInt32());
+        esportes.Keys.Should().Contain(["futebol", "basquete", "futebol-americano", "tenis"]);
+        esportes["futebol"].Should().BeGreaterThan(0);
+        esportes["tenis"].Should().Be(0, "o feed simulado so tem futebol: os outros ficam \"em breve\"");
+
+        var landing = await ApiFixture.LerAsync(await _api.Http().GetAsync("/api/vitrine/esporte/futebol"));
+        landing.GetProperty("ligasPopulares").EnumerateArray().Select(l => l.GetProperty("id").GetString())
+            .Should().Equal("soccer_epl", "soccer_brazil_campeonato");
+        landing.GetProperty("destaque").GetArrayLength().Should().BeInRange(1, 6);
+        landing.TryGetProperty("turbinadas", out _).Should().BeTrue();
+        (await ApiFixture.LerAsync(await _api.Http().GetAsync("/api/vitrine/esporte/basquete"))).GetProperty("turbinadas").GetArrayLength().Should().Be(0);
+        (await _api.Http().GetAsync("/api/vitrine/esporte/curling")).StatusCode.Should().Be(HttpStatusCode.NotFound);
+
+        var ligas = (await ApiFixture.LerAsync(await _api.Http().GetAsync("/api/vitrine/ligas?esporte=futebol"))).EnumerateArray().ToList();
+        ligas.Select(l => l.GetProperty("nome").GetString()).Should().Contain("Brasileirão Série A");
+
+        var busca = (await ApiFixture.LerAsync(await _api.Http().GetAsync("/api/vitrine/busca?q=flamengo"))).EnumerateArray().ToList();
+        busca.Should().Contain(r => r.GetProperty("tipo").GetString() == "jogo" && r.GetProperty("id").GetString() == "fla-cor");
+        var buscaLiga = (await ApiFixture.LerAsync(await _api.Http().GetAsync("/api/vitrine/busca?q=brasileirao"))).EnumerateArray().First();
+        buscaLiga.GetProperty("tipo").GetString().Should().Be("liga");
+        buscaLiga.GetProperty("id").GetString().Should().Be("soccer_brazil_campeonato");
+    }
+
+    [Fact]
+    public async Task Precos_filtram_por_liga_jogo_destaque_e_paginam()
+    {
+        async Task<List<string>> Ids(string q) => (await ApiFixture.LerAsync(await _api.Http().GetAsync("/api/ingestao/precos" + q)))
+            .EnumerateArray().Select(j => j.GetProperty("jogo").GetString()!).ToList();
+
+        var todos = await Ids("");
+        var brasil = await Ids("?liga=soccer_brazil_campeonato");
+        brasil.Should().Contain("fla-cor").And.NotBeEmpty();
+        brasil.Should().BeSubsetOf(todos);
+        (await Ids("?liga=soccer_epl")).Should().NotIntersectWith(brasil);
+        (await Ids("?jogo=fla-cor")).Should().Equal("fla-cor");
+        (await Ids("?esporte=tenis")).Should().BeEmpty();
+        (await Ids("?limite=2")).Should().Equal(todos.Take(2));
+        (await Ids("?limite=2&offset=2")).Should().Equal(todos.Skip(2).Take(2));
+        var destaque = await Ids("?esporte=futebol&destaque=true&limite=3");
+        destaque.Should().HaveCountLessThanOrEqualTo(3).And.NotBeEmpty().And.BeSubsetOf(todos);
+    }
+
+    [Fact]
     public async Task Precos_trazem_os_metadados_do_jogo_para_agrupar_por_liga()
     {
         var jogos = (await ApiFixture.LerAsync(await _api.Http().GetAsync("/api/ingestao/precos"))).EnumerateArray().ToList();

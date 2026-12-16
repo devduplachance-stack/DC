@@ -105,6 +105,7 @@ O `ASPNETCORE_ENVIRONMENT=Production` já vem na imagem.
 | `Vitrine__FatorOddTurbinada` | `1.15` | Odds Turbinadas (loss-leader): combo same-game long-shot de UM jogo, arquétipos alternados (favorito + over; handicap −1.5 + ambas marcam; favorito marca 2+ + over). Riscado = o preço do Criar aposta das MESMAS pernas; ofertada = esse preço × fator, sempre acima dele. `≤ 1` desliga |
 | `Vitrine__TetoGenerosidadeTurbinada` | `0.05` | teto do boost: ofertada ≤ odd justa correlata (1/P) × (1 + teto). No pior caso a casa fica ~5% negativa nessas poucas ofertas. Também respeita `Risco__TetoOddCombinada` |
 | `Vitrine__MaxTurbinadas` / `Vitrine__OddMinimaCombo` / `Vitrine__OddMaximaCombo` | `4` / `2.50` / `15` | quantas turbinadas (uma por jogo de destaque) e a faixa do preço do Criar aposta do combo. A "Aposta sugerida" da página do jogo usa a mesma seleção, no preço normal do Criar aposta (sem boost) |
+| `Vitrine__IntervaloMinimoRecalculoSegundos` | `5` | as turbinadas e as sugeridas são pré-calculadas a cada ciclo do feed (as rotas servem do cache); com o feed ao vivo mudando sem parar, recalcula no máximo uma vez a cada N segundos (o aceite valida a versão de cada perna, então oferta velha não passa) |
 | `CriarAposta__PontosMargem` | `0.03` | Bet Builder same-game: margem do combo = overround do 1x2 + estes pontos |
 | `CriarAposta__OddMinima` | `1.10` | odd base mínima do combo (antes do fator global) |
 | `CriarAposta__MaxPernas` | `8` | máximo de pernas por combo |

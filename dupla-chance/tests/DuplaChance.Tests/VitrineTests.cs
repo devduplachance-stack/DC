@@ -71,10 +71,11 @@ public sealed class VitrineTests : IDisposable
             mercados, selecoes, precos), Agora);
     }
 
-    private MontadorTurbinadas Montador(decimal fator = 1.15m, VitrineOpcoes? o = null, TetosTurbinada? tetos = null)
+    private MontadorTurbinadas Montador(decimal fator = 1.15m, VitrineOpcoes? o = null, TetosTurbinada? tetos = null, int intervalo = 0)
     {
         o ??= new VitrineOpcoes();
         o.FatorOddTurbinada = fator;
+        o.IntervaloMinimoRecalculoSegundos = intervalo;
         return new MontadorTurbinadas(_book, _odds, _criarAposta, _relogio, o, tetos ?? new TetosTurbinada(500m, 1000m, 50000m));
     }
 
@@ -328,5 +329,91 @@ public sealed class VitrineTests : IDisposable
         var acima = Apostar(porta, oferta, oferta.Id, valor: Math.Floor(oferta.ValorMaximo) + 1m);
         acima.Status.Should().Be(PlacementStatus.Recusada);
         acima.Motivo.Should().Contain("teto de pagamento");
+    }
+
+    // ---------- cache por ciclo do feed ----------
+
+    [Fact]
+    public void As_ofertas_saem_do_cache_do_ciclo_sem_rodar_o_modelo_de_novo()
+    {
+        Jogo("j1", "soccer_epl", 3);
+        Jogo("j2", "soccer_brazil_campeonato", 5);
+        var porta = Montador();
+
+        var turbinadas = porta.Vigentes();
+        porta.Recalculos.Should().Be(1);
+        for (var i = 0; i < 5; i++)
+        {
+            porta.Vigentes().Select(o => o.Id).Should().Equal(turbinadas.Select(o => o.Id));
+            porta.Sugerida(new FixtureId("j1"));
+            porta.Sugerida(new FixtureId("j2"));
+            porta.Vigente(turbinadas[0].Id).Should().NotBeNull();
+        }
+        porta.Recalculos.Should().Be(1, "as rotas servem do retrato do ciclo; o modelo so roda quando o feed muda");
+    }
+
+    [Fact]
+    public void Ciclo_novo_do_feed_invalida_o_cache()
+    {
+        Jogo("j1", "soccer_epl", 3);
+        var porta = Montador();
+        var antes = porta.Vigentes().Single();
+        var ciclo = _book.Ciclo;
+
+        Jogo("j1", "soccer_epl", 3, casa: 1.70m, empate: 3.80m, fora: 4.80m);
+
+        _book.Ciclo.Should().BeGreaterThan(ciclo);
+        var depois = porta.Vigentes().Single();
+        porta.Recalculos.Should().Be(2);
+        depois.Id.Should().NotBe(antes.Id, "o preco mudou: a oferta e recalculada no ciclo novo");
+        porta.Vigentes();
+        porta.Recalculos.Should().Be(2);
+    }
+
+    [Fact]
+    public void Lote_sem_mudanca_nao_abre_ciclo_novo()
+    {
+        Jogo("j1", "soccer_epl", 3);
+        var porta = Montador();
+        porta.Vigentes();
+        var ciclo = _book.Ciclo;
+
+        Jogo("j1", "soccer_epl", 3);
+
+        _book.Ciclo.Should().Be(ciclo);
+        porta.Vigentes();
+        porta.Recalculos.Should().Be(1);
+    }
+
+    [Fact]
+    public void Com_intervalo_minimo_o_retrato_segura_rajadas_do_feed_ate_o_prazo()
+    {
+        Jogo("j1", "soccer_epl", 3);
+        var porta = Montador(intervalo: 5);
+        porta.Vigentes();
+
+        Jogo("j1", "soccer_epl", 3, casa: 1.70m, empate: 3.80m, fora: 4.80m);
+        porta.Vigentes();
+        porta.Recalculos.Should().Be(1, "dentro do intervalo minimo serve o retrato anterior (o aceite valida a versao das pernas)");
+
+        _relogio.Agora = Agora.AddSeconds(6);
+        porta.Vigentes();
+        porta.Recalculos.Should().Be(2);
+    }
+
+    [Fact]
+    public async Task Aquecido_recalcula_sozinho_quando_o_feed_muda()
+    {
+        Jogo("j1", "soccer_epl", 3);
+        var o = new VitrineOpcoes { IntervaloMinimoRecalculoSegundos = 0 };
+        var porta = new MontadorTurbinadas(_book, _odds, _criarAposta, _relogio, o, new TetosTurbinada(500m, 1000m, 50000m), aquecer: true);
+        porta.Vigentes();
+
+        Jogo("j1", "soccer_epl", 3, casa: 1.70m, empate: 3.80m, fora: 4.80m);
+
+        for (var i = 0; i < 100 && porta.Recalculos < 2; i++) await Task.Delay(20);
+        porta.Recalculos.Should().Be(2, "o ciclo novo dispara o pre-calculo fora da request");
+        porta.Vigentes();
+        porta.Recalculos.Should().Be(2, "a request seguinte so le o cache");
     }
 }

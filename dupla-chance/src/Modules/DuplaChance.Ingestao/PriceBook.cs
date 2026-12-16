@@ -99,6 +99,14 @@ public sealed class PriceBook
     /// </summary>
     public event Action<MudancasBook>? Mudou;
 
+    private long _ciclo;
+
+    /// <summary>
+    /// Ciclo do book: sobe a cada mudanca publicada (lote do feed, preco, mercado, relogio, fator global). Quem cacheia
+    /// algo derivado do book (ofertas da vitrine, catalogo de busca) recalcula so quando o ciclo muda.
+    /// </summary>
+    public long Ciclo => Interlocked.Read(ref _ciclo);
+
     public DateTimeOffset? UltimaAtualizacao { get; private set; }
 
     /// <summary>Preco vigente da selecao, ou null se nao ha. Com o mercado fechado, sai Suspended.</summary>
@@ -315,7 +323,10 @@ public sealed class PriceBook
                 .OfType<MudancaSelecao>()
                 .ToList();
             if (selecoes.Count > 0)
+            {
+                Interlocked.Increment(ref _ciclo);
                 Mudou?.Invoke(new MudancasBook([], selecoes, CatalogoMudou: false, Reemissao: true));
+            }
         }
     }
 
@@ -371,7 +382,10 @@ public sealed class PriceBook
 
         var delta = new MudancasBook(mercados, selecoes, catalogoMudou);
         if (!delta.Vazia)
+        {
+            Interlocked.Increment(ref _ciclo);
             Mudou?.Invoke(delta);
+        }
     }
 
     /// <summary>

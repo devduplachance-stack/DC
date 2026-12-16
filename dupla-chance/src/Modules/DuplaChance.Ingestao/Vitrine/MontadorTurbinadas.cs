@@ -35,6 +35,10 @@ public sealed record TetosTurbinada(decimal OddMaximaPorSelecao, decimal TetoOdd
 /// limitada por (1/P) x (1 + TetoGenerosidadeTurbinada) e pelo teto da odd combinada (Risco:TetoOddCombinada); sempre
 /// ESTRITAMENTE acima do original (senao nao e boost: a variante nao sai). Odds arredondadas para BAIXO.</para>
 /// Id = hash do tipo + pernas + versoes dos precos + odds: preco mexeu, a oferta e outra (o aceite recusa "odd mudou").
+/// <para><b>Cache por ciclo</b>: turbinadas e a sugerida de CADA jogo sao calculadas uma vez por ciclo do book
+/// (PriceBook.Ciclo, que sobe a cada mudanca publicada) e servidas da memoria; as rotas nao rodam o modelo. Com
+/// aquecer=true (a API), o calculo roda logo depois de cada mudanca do book, fora da trava dele (ThreadPool); a
+/// leitura de um ciclo ainda nao calculado calcula na hora (uma vez, sob trava propria).</para>
 /// </summary>
 public sealed class MontadorTurbinadas : ITurbinadasPort, ISugestaoJogoPort
 {
@@ -58,12 +62,20 @@ public sealed class MontadorTurbinadas : ITurbinadasPort, ISugestaoJogoPort
     private readonly VitrineOpcoes _opcoes;
     private readonly TetosTurbinada _tetos;
 
-    public MontadorTurbinadas(PriceBook book, PriceBookOddsPort odds, CriarApostaService criarAposta, TimeProvider relogio,
-        IOptions<VitrineOpcoes> opcoes, IConfiguration? config = null)
-        : this(book, odds, criarAposta, relogio, opcoes.Value, TetosTurbinada.Da(config)) { }
+    private sealed record Retrato(long Ciclo, DateTimeOffset Calculado, IReadOnlyList<OfertaTurbinada> Turbinadas,
+        IReadOnlyDictionary<FixtureId, OfertaTurbinada> Sugeridas);
+
+    private readonly object _travaCalculo = new();
+    private volatile Retrato? _retrato;
+    private int _aquecimentoPendente;
+    private long _recalculos;
 
     public MontadorTurbinadas(PriceBook book, PriceBookOddsPort odds, CriarApostaService criarAposta, TimeProvider relogio,
-        VitrineOpcoes opcoes, TetosTurbinada tetos)
+        IOptions<VitrineOpcoes> opcoes, IConfiguration? config = null, bool aquecer = false)
+        : this(book, odds, criarAposta, relogio, opcoes.Value, TetosTurbinada.Da(config), aquecer) { }
+
+    public MontadorTurbinadas(PriceBook book, PriceBookOddsPort odds, CriarApostaService criarAposta, TimeProvider relogio,
+        VitrineOpcoes opcoes, TetosTurbinada tetos, bool aquecer = false)
     {
         _book = book;
         _odds = odds;
@@ -71,14 +83,63 @@ public sealed class MontadorTurbinadas : ITurbinadasPort, ISugestaoJogoPort
         _relogio = relogio;
         _opcoes = opcoes;
         _tetos = tetos;
+        if (aquecer) _book.Mudou += _ => Aquecer();
     }
 
-    public IReadOnlyList<OfertaTurbinada> Vigentes()
+    /// <summary>Quantas vezes o modelo rodou (um calculo completo por ciclo do book). Diagnostico e testes.</summary>
+    public long Recalculos => Interlocked.Read(ref _recalculos);
+
+    private TimeSpan Intervalo => TimeSpan.FromSeconds(Math.Max(0, _opcoes.IntervaloMinimoRecalculoSegundos));
+
+    // Chamado DENTRO da trava do book: so agenda (coalescido); o calculo roda fora dela, ao fim do intervalo minimo.
+    private void Aquecer()
+    {
+        if (Interlocked.Exchange(ref _aquecimentoPendente, 1) == 1) return;
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                if (_retrato is { } r && r.Calculado + Intervalo - _relogio.GetUtcNow() is { Ticks: > 0 } espera)
+                    await Task.Delay(espera).ConfigureAwait(false);
+                Interlocked.Exchange(ref _aquecimentoPendente, 0);
+                RetratoAtual();
+            }
+            catch { Interlocked.Exchange(ref _aquecimentoPendente, 0); /* o proximo acesso tenta de novo */ }
+        });
+    }
+
+    /// <summary>
+    /// O retrato do ciclo atual do book: calcula uma vez por ciclo. Dentro do intervalo minimo desde o ultimo calculo,
+    /// serve o retrato anterior.
+    /// </summary>
+    private Retrato RetratoAtual()
+    {
+        if (Valido(_retrato) is { } r) return r;
+        lock (_travaCalculo)
+        {
+            if (Valido(_retrato) is { } r2) return r2;
+            var ciclo = _book.Ciclo;
+            Interlocked.Increment(ref _recalculos);
+            var agora = _relogio.GetUtcNow();
+            var jogos = _book.Listar().Where(j => PreJogoFutebol(j, agora)).ToList();
+            var sugeridas = new Dictionary<FixtureId, OfertaTurbinada>();
+            foreach (var j in jogos)
+                if (Oferta(j, turbinada: false, null) is { } o) sugeridas[j.Jogo.Id] = o.Oferta;
+            var novo = new Retrato(ciclo, agora, CalcularTurbinadas(jogos), sugeridas);
+            _retrato = novo;
+            return novo;
+        }
+    }
+
+    private Retrato? Valido(Retrato? r)
+        => r is not null && (r.Ciclo == _book.Ciclo || _relogio.GetUtcNow() - r.Calculado < Intervalo) ? r : null;
+
+    public IReadOnlyList<OfertaTurbinada> Vigentes() => RetratoAtual().Turbinadas;
+
+    private IReadOnlyList<OfertaTurbinada> CalcularTurbinadas(IReadOnlyList<JogoNoBook> preJogo)
     {
         if (_opcoes.FatorOddTurbinada <= 1m) return [];
-        var agora = _relogio.GetUtcNow();
-        var jogos = _book.Listar()
-            .Where(j => PreJogoFutebol(j, agora))
+        var jogos = preJogo
             .Select(j => (Jogo: j, Posicao: _opcoes.Posicao(Esportes.SportKey(j.Jogo))))
             .Where(x => x.Posicao is not null)
             .OrderBy(x => x.Posicao).ThenBy(x => x.Jogo.Jogo.Inicio).ThenBy(x => x.Jogo.Jogo.Id.Value, StringComparer.Ordinal)
@@ -96,11 +157,10 @@ public sealed class MontadorTurbinadas : ITurbinadasPort, ISugestaoJogoPort
         return ofertas;
     }
 
-    public OfertaTurbinada? Sugerida(FixtureId jogo)
-        => _book.ObterJogo(jogo) is { } j && PreJogoFutebol(j, _relogio.GetUtcNow()) ? Oferta(j, turbinada: false, null)?.Oferta : null;
+    public OfertaTurbinada? Sugerida(FixtureId jogo) => RetratoAtual().Sugeridas.GetValueOrDefault(jogo);
 
     /// <summary>
-    /// Turbinada vigente pelo id (com os precos de agora); null = nao vale mais. A sugerida nao passa por aqui: ela e um
+    /// Turbinada vigente pelo id (do retrato do ciclo; o aceite confere a versao de cada preco); null = nao vale mais. A sugerida nao passa por aqui: ela e um
     /// Criar aposta comum (mesmo preco), cotado de novo no aceite.
     /// </summary>
     public OfertaTurbinada? Vigente(string id)
