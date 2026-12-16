@@ -470,7 +470,7 @@ public static class CalculoCriarAposta
         IReadOnlyList<BilheteSelecao> restantes)
     {
         var pernas = restantes.Select(s => AvaliadorMercado.TipoEOpcao(s.FixtureId, s.MarketId, s.SelectionId)).ToList();
-        var p = ModeloGols.ProbabilidadeConjunta(ModeloGols.Matriz(modelo), pernas)
+        var p = ModeloGols.ProbabilidadeConjuntaMercados(ModeloGols.Matriz(modelo), pernas)
             ?? throw new InvalidOperationException($"Bilhete {bilhete}: perna fora do modelo na re-precificacao.");
         var baseRestante = ModeloGols.OddComMargem(p, margem);
         var ofertada = Math.Round(baseRestante * (oddOfertada / oddBase), 2, MidpointRounding.AwayFromZero);

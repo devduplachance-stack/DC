@@ -48,7 +48,8 @@ public sealed record VitrineResposta(IReadOnlyList<string> LigasPrincipais, IRea
 
 /// <summary>Uma oferta turbinada: odd original (riscada) e a turbinada; pernas com as duas odds.</summary>
 public sealed record OfertaTurbinadaResposta(string Id, string Titulo, string Criterio, decimal OddOriginal, decimal OddTurbinada,
-    decimal Fator, decimal ValorMaximo, IReadOnlyList<PernaTurbinadaResposta> Pernas);
+    decimal Fator, decimal ValorMaximo, IReadOnlyList<PernaTurbinadaResposta> Pernas,
+    string? Jogo = null); // aditivo: o combo e same-game (um jogo so); Fator 1 = aposta sugerida, sem boost
 
 public sealed record PernaTurbinadaResposta(string Jogo, string Mercado, string Selecao, string Rotulo, string NomeMercado,
     string DescricaoJogo, decimal OddOriginal, decimal OddTurbinada, long Versao);

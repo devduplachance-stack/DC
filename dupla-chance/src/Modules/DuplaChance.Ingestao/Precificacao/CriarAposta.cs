@@ -122,8 +122,10 @@ public static class CalibracaoModeloGols
 /// Criar Aposta (bet builder same-game, futebol, pre-jogo). Valida as pernas server-side e cota pela probabilidade
 /// CONJUNTA do modelo de gols (soma de P(i,j) nos placares em que todas ganham), NUNCA multiplicando odds.
 /// <list type="bullet">
-/// <item>Escopo: 1x2, total_gols_{L}, ambas_marcam, handicap_{L} (linhas inteiras/.5) e placar_exato ("{jogo}:placar_exato:{i}-{j}",
-/// precificado so pelo modelo). Escanteio, cartao, prop, dupla chance etc.: recusados (seguem como simples).</item>
+/// <item>Escopo: todo mercado que o modelo decide pelo placar final (ModeloGols.CobertaConjunta): 1x2, dupla chance,
+/// empate anula, totais do jogo e por time, ambas marcam, handicap (asiatico inteiro/.5 e europeu), placar exato
+/// ("{jogo}:placar_exato:{i}-{j}" ou "outro", precificado pelo modelo), par/impar, gols exatos, faixa, margem de vitoria,
+/// quais times marcam, sem sofrer gol. Escanteio, cartao, prop, tempo, 1o/ultimo a marcar: recusados (seguem como simples).</item>
 /// <item>Todas do MESMO jogo, de futebol, que nao comecou; mercado aberto e preco aberto; um mercado por perna; 2..MaxPernas.</item>
 /// <item>Modelo: calibrado nas probabilidades justas do pipeline, lidas do book pelo de-vig (odd do book = 1/(p(1+m)):
 /// normalizar 1/odd devolve p). A margem do 1x2 e o overround do proprio 1x2 do jogo.</item>
@@ -175,7 +177,7 @@ public sealed class CriarApostaService : ICriarApostaPort
         {
             if (PlacarExatoSintetico(p) is { } pe)
             {
-                if (ModeloGols.PlacarExato(pe.Opcao) is null) return Recusa("placar exato inválido");
+                if (!ModeloGols.CobertaConjunta(TipoPlacarExato, pe.Opcao)) return Recusa("placar exato inválido");
                 lidas.Add((p, new MarketId($"{jogoId.Value}:{TipoPlacarExato}"), TipoPlacarExato, pe.Opcao, null, null));
                 continue;
             }
@@ -184,8 +186,8 @@ public sealed class CriarApostaService : ICriarApostaPort
             var tipo = mercado.Mercado.Tipo;
             var opcao = p.Value.StartsWith(mercado.Mercado.Id.Value + ":", StringComparison.Ordinal)
                 ? p.Value[(mercado.Mercado.Id.Value.Length + 1)..] : p.Value;
-            if (!ModeloGols.Coberta(tipo, opcao))
-                return Recusa($"{mercado.Mercado.Nome} não entra no Criar Aposta (só resultado, total de gols, ambas marcam, handicap de gols e placar exato; aposte como simples)");
+            if (!ModeloGols.CobertaConjunta(tipo, opcao))
+                return Recusa($"{mercado.Mercado.Nome} não entra no Criar Aposta (escanteios, cartões, jogadores e tempos ficam de fora; aposte como simples)");
             var sel = mercado.Selecoes.First(s => s.Selecao.Id == p);
             if (!mercado.Aberto || sel.Preco is not { Estado: PriceState.Open } pr || pr.Odd <= 1m) return Recusa("mercado fechado");
             lidas.Add((p, mercado.Mercado.Id, tipo, opcao, mercado.Mercado, sel));
@@ -195,7 +197,7 @@ public sealed class CriarApostaService : ICriarApostaPort
         // Modelo calibrado nas probabilidades justas do jogo.
         if (Calibracao(jogo) is not { } cal) return Recusa("Criar Aposta indisponível para este jogo (sem resultado e total de gols para o modelo)");
         var matriz = ModeloGols.Matriz(cal.Modelo);
-        var prob = ModeloGols.ProbabilidadeConjunta(matriz, lidas.Select(l => (l.Tipo, l.Opcao)).ToList());
+        var prob = ModeloGols.ProbabilidadeConjuntaMercados(matriz, lidas.Select(l => (l.Tipo, l.Opcao)).ToList());
         if (prob is not > 1e-9) return Recusa("pernas incompatíveis: não há placar em que todas ganhem");
 
         // 6 casas: a mesma precisao da coluna (numeric(9,6)), para a re-precificacao na liquidacao usar a margem exata do aceite.
@@ -209,9 +211,11 @@ public sealed class CriarApostaService : ICriarApostaPort
         {
             if (l.S is null) // placar exato: odd de referencia do proprio modelo
             {
-                var (c, f) = ModeloGols.PlacarExato(l.Opcao)!.Value;
-                return new PernaCriarAposta(l.Sel, l.Mercado, _ajuste.Ajustar(ModeloGols.OddComMargem(matriz[c, f], margem)),
-                    "Placar exato", $"{jogo.Jogo.Mandante} {c} x {f} {jogo.Jogo.Visitante}", null);
+                var pPlacar = ModeloGols.ProbabilidadeMercado(matriz, TipoPlacarExato, l.Opcao) ?? 0;
+                var rotulo = ModeloGols.PlacarExato(l.Opcao) is var (c, f)
+                    ? $"{jogo.Jogo.Mandante} {c} x {f} {jogo.Jogo.Visitante}" : "Outro placar";
+                return new PernaCriarAposta(l.Sel, l.Mercado, _ajuste.Ajustar(ModeloGols.OddComMargem(pPlacar, margem)),
+                    "Placar exato", rotulo, null);
             }
             return new PernaCriarAposta(l.Sel, l.Mercado, _ajuste.Ajustar(l.S.Preco!.Odd), l.M!.Nome, l.S.Selecao.Rotulo, Linha(l.Tipo));
         }).ToList();

@@ -88,6 +88,13 @@ public sealed class CriarApostaTests : IDisposable
             Mercado(jogo, "handicap_-0.75", "Handicap -0.75", ("casa", $"{casa} -0.75", 2.10m), ("fora", $"{fora} +0.75", 1.75m));
             Mercado(jogo, "ambas_marcam", "Ambas marcam", ("sim", "Sim", 1.85m), ("nao", "Não", 1.95m));
             Mercado(jogo, "escanteios_9.5", "Escanteios 9.5", ("mais", "Mais de 9.5", 1.90m), ("menos", "Menos de 9.5", 1.90m));
+            // Mercados derivados do placar (o modelo precifica junto: entram no same-game ampliado).
+            Mercado(jogo, "dupla_chance", "Dupla chance",
+                ("1x", $"{casa} ou empate", Odd(pc + pe, Margem1x2)), ("12", $"{casa} ou {fora}", Odd(pc + pf, Margem1x2)),
+                ("x2", $"Empate ou {fora}", Odd(pe + pf, Margem1x2)));
+            Mercado(jogo, "par_impar", "Par ou ímpar", ("par", "Par", 1.90m), ("impar", "Ímpar", 1.90m));
+            Mercado(jogo, "total_casa_1.5", $"Total de gols {casa} 1.5", ("mais", "Mais de 1.5", 2.60m), ("menos", "Menos de 1.5", 1.48m));
+            Mercado(jogo, "cartoes_total_4.5", "Cartões 4.5", ("mais", "Mais de 4.5", 1.90m), ("menos", "Menos de 4.5", 1.90m));
         }
         return new LoteOdds(jogos, mercados, selecoes, precos);
     }
@@ -238,6 +245,31 @@ public sealed class CriarApostaTests : IDisposable
         => Recusa("fla-cor:1x2:casa", "pal-sao:total_gols_2.5:mais").Should().Contain("UM jogo");
 
     [Fact]
+    public void Mercados_do_modelo_entram_no_bloco_same_game_com_a_correlacao_do_placar()
+    {
+        // Dupla chance + over: o modelo cota junto (soma de P(i,j) onde as duas ganham), nunca o produto.
+        var c = Cotar("fla-cor:dupla_chance:1x", "fla-cor:total_gols_2.5:mais");
+        var m = ModeloGols.Matriz(_servico.Calibracao(_book.ObterJogo(new FixtureId("fla-cor"))!)!.Value.Modelo);
+        var esperado = 0.0;
+        for (var i = 0; i <= ModeloGols.MaxGols; i++)
+            for (var j = 0; j <= ModeloGols.MaxGols; j++)
+                if (i >= j && i + j > 2) esperado += m[i, j];
+        ((double)c.Probabilidade).Should().BeApproximately(esperado, 1e-6);
+
+        Cotar("fla-cor:dupla_chance:x2", "fla-cor:par_impar:par", "fla-cor:total_casa_1.5:menos").Pernas.Should().HaveCount(3);
+        Cotar("fla-cor:1x2:casa", "fla-cor:placar_exato:outro").Pernas.Should().Contain(p => p.Rotulo == "Outro placar");
+        // Incompativeis pelo placar: recusa com motivo.
+        Recusa("fla-cor:dupla_chance:x2", "fla-cor:1x2:casa").Should().Contain("incompatíveis");
+    }
+
+    [Fact]
+    public void Escanteios_cartoes_e_linhas_de_quarto_seguem_fora_do_builder_com_a_dica()
+    {
+        Recusa("fla-cor:dupla_chance:1x", "fla-cor:escanteios_9.5:mais").Should().Contain("não entra no Criar Aposta").And.Contain("escanteios");
+        Recusa("fla-cor:1x2:casa", "fla-cor:cartoes_total_4.5:mais").Should().Contain("não entra no Criar Aposta");
+    }
+
+    [Fact]
     public void Escanteios_e_linhas_de_quarto_nao_entram_no_builder()
     {
         Recusa("fla-cor:1x2:casa", "fla-cor:escanteios_9.5:mais").Should().Contain("não entra no Criar Aposta");
@@ -369,6 +401,22 @@ public sealed class CriarApostaTests : IDisposable
         b.ValorPago.Should().Be(Math.Round(10m * esperado, 2, MidpointRounding.AwayFromZero));
         b.ValorPago.Should().BeLessThan(Math.Round(10m * c.Odd, 2), "a perna anulada sai do combo");
         esperado.Should().BeApproximately(FatorOdds.Aplicar(baseRestante, 10m), 0.02m);
+    }
+
+    [Fact]
+    public void Bloco_com_dupla_chance_e_perna_anulada_reprecifica_pelo_modelo_ampliado()
+    {
+        var ids = new[] { "fla-cor:handicap_-1:casa", "fla-cor:dupla_chance:1x" };
+        var c = Cotar(ids);
+        Apostar(10m, c.Odd, ids).Status.Should().Be(PlacementStatus.Aceita);
+
+        var b = Liquidar(2, 1); // handicap -1 devolve; dupla chance 1x ganha
+        var m = ModeloGols.Matriz(c.Modelo);
+        var p1x = ModeloGols.ProbabilidadeMercado(m, "dupla_chance", "1x")!.Value;
+        var esperado = Math.Min(c.Odd, Math.Round(ModeloGols.OddComMargem(p1x, c.Margem) * (c.Odd / c.OddBase), 2, MidpointRounding.AwayFromZero));
+        b.Status.Should().Be(StatusBilhete.Ganho);
+        esperado.Should().BeGreaterThan(1m);
+        b.ValorPago.Should().Be(Math.Round(10m * esperado, 2, MidpointRounding.AwayFromZero));
     }
 
     [Fact]

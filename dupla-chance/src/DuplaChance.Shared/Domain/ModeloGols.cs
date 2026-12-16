@@ -288,6 +288,39 @@ public static class ModeloGols
         return De(opcao == vencedor);
     }
 
+    // ===== ADITIVO (Criar Aposta ampliado, B3): o same-game aceita TODO mercado que o modelo decide pelo placar final
+    // (DesfechoMercado): dupla chance, empate anula, totais (do jogo e por time), ambas marcam, handicap (asiatico .5/inteiro
+    // e europeu), placar exato (com "outro"), par/impar, gols exatos, faixa, margem de vitoria, quais times marcam, sem
+    // sofrer gol. Fora: escanteios, cartoes, props, tempo, primeiro/ultimo a marcar (o placar final nao decide). =====
+
+    /// <summary>A perna entra no same-game ampliado (decidida pelo placar final, linha inteira ou .5)?</summary>
+    public static bool CobertaConjunta(string tipo, string opcao) => DesfechoMercado(tipo, opcao, 0, 0) is not null;
+
+    /// <summary>
+    /// <see cref="ProbabilidadeConjunta"/> com o escopo de <see cref="DesfechoMercado"/>: soma P(i,j) onde TODAS ganham,
+    /// condicionada a nenhuma devolver. Null se alguma perna nao e coberta; 0 = incompativeis.
+    /// </summary>
+    public static double? ProbabilidadeConjuntaMercados(double[,] m, IReadOnlyList<(string Tipo, string Opcao)> pernas)
+    {
+        if (pernas.Count == 0 || pernas.Any(p => !CobertaConjunta(p.Tipo, p.Opcao))) return null;
+        double todasGanham = 0, semPush = 0;
+        for (var i = 0; i <= MaxGols; i++)
+            for (var j = 0; j <= MaxGols; j++)
+            {
+                var algumaDevolve = false;
+                var todas = true;
+                foreach (var (tipo, opcao) in pernas)
+                {
+                    var d = DesfechoMercado(tipo, opcao, i, j)!.Value;
+                    if (d == DesfechoPerna.Devolve) algumaDevolve = true;
+                    if (d != DesfechoPerna.Ganha) todas = false;
+                }
+                if (!algumaDevolve) semPush += m[i, j];
+                if (todas) todasGanham += m[i, j];
+            }
+        return semPush <= 0 ? 0 : todasGanham / semPush;
+    }
+
     private static DesfechoPerna De(bool ganha) => ganha ? DesfechoPerna.Ganha : DesfechoPerna.Perde;
 
     private static DesfechoPerna PorMargem(double margem)

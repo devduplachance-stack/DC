@@ -41,12 +41,14 @@ public sealed class IngestaoModule : IModule
         // IAjusteOddsPort (fator global do admin) vem do BackOffice: sem ele a API nao sobe, de proposito.
         services.AddSingleton<PriceBookOddsPort>();
         services.AddSingleton<IOddsIngestionPort>(sp => sp.GetRequiredService<PriceBookOddsPort>());
-        // Vitrine: ligas principais + Odds Turbinadas (promo; o aceite honra a odd turbinada da oferta vigente).
+        // Vitrine: ligas principais + Odds Turbinadas e aposta sugerida do jogo (combos same-game do modelo, a favor da
+        // casa; o aceite honra a odd da oferta vigente).
         services.Configure<Vitrine.VitrineOpcoes>(config.GetSection(Vitrine.VitrineOpcoes.Secao));
         services.AddSingleton<Vitrine.MontadorTurbinadas>(sp => new Vitrine.MontadorTurbinadas(
-            sp.GetRequiredService<PriceBook>(), sp.GetRequiredService<PriceBookOddsPort>(), sp.GetRequiredService<TimeProvider>(),
-            sp.GetRequiredService<IOptions<Vitrine.VitrineOpcoes>>(), config));
+            sp.GetRequiredService<PriceBook>(), sp.GetRequiredService<PriceBookOddsPort>(), sp.GetRequiredService<CriarApostaService>(),
+            sp.GetRequiredService<TimeProvider>(), sp.GetRequiredService<IOptions<Vitrine.VitrineOpcoes>>(), config));
         services.AddSingleton<ITurbinadasPort>(sp => sp.GetRequiredService<Vitrine.MontadorTurbinadas>());
+        services.AddSingleton<ISugestaoJogoPort>(sp => sp.GetRequiredService<Vitrine.MontadorTurbinadas>());
 
         services.AddSingleton<FeedSimulado>();
         // Precificacao (prob. justa -> odd base por familia x tier da ancora): reutilizavel por qualquer fonte;
@@ -292,15 +294,14 @@ public sealed class IngestaoModule : IModule
         // Vitrine (publico): whitelist das ligas principais (o front mostra so as que tem jogo) e as Odds Turbinadas
         // vigentes, montadas por regra sobre o book. O aceite honra a odd turbinada pelo id da oferta.
         endpoints.MapGet("/api/vitrine", Ok<VitrineResposta> (IOptions<Vitrine.VitrineOpcoes> opcoes, ITurbinadasPort turbinadas, PriceBook book) =>
-            TypedResults.Ok(new VitrineResposta(opcoes.Value.LigasEfetivas(), turbinadas.Vigentes().Select(o => new OfertaTurbinadaResposta(
-                o.Id, o.Titulo, o.Criterio, o.OddOriginal, o.OddTurbinada, o.Fator, o.ValorMaximo,
-                o.Pernas.Select(p =>
-                {
-                    var v = book.ObterVinculo(p.Selecao);
-                    return new PernaTurbinadaResposta(p.Jogo.Value, p.Mercado.Value, p.Selecao.Value, v?.RotuloSelecao ?? p.Selecao.Value,
-                        v?.NomeMercado ?? p.Mercado.Value, v is { Mandante: { } m, Visitante: { } vi } ? $"{m} x {vi}" : p.Jogo.Value,
-                        p.OddOriginal, p.OddTurbinada, p.Versao);
-                }).ToList())).ToList())))
+            TypedResults.Ok(new VitrineResposta(opcoes.Value.LigasEfetivas(), turbinadas.Vigentes().Select(o => RespostaOferta(o, book)).ToList())))
+            .AllowAnonymous()
+            .WithTags("Vitrine");
+
+        // Aposta sugerida do jogo (publico): combo same-game do modelo, sem boost, hold alvo Vitrine:HoldAlvoSugerida.
+        // 204 = sem sugestao (fora do futebol pre-jogo, sem modelo ou sem combo na faixa).
+        endpoints.MapGet("/api/vitrine/jogos/{jogo}/sugerida", Results<Ok<OfertaTurbinadaResposta>, NoContent> (string jogo, ISugestaoJogoPort sugestoes, PriceBook book) =>
+                sugestoes.Sugerida(new FixtureId(jogo)) is { } o ? TypedResults.Ok(RespostaOferta(o, book)) : TypedResults.NoContent())
             .AllowAnonymous()
             .WithTags("Vitrine");
 
@@ -436,6 +437,17 @@ public sealed class IngestaoModule : IModule
         // Com ETag, o If-None-Match do navegador recebe 304 sem corpo.
         return Results.File(escudo.Bytes, escudo.ContentType, entityTag: EntityTagHeaderValue.Parse(escudo.ETag));
     }
+
+    private static OfertaTurbinadaResposta RespostaOferta(OfertaTurbinada o, PriceBook book) => new(
+        o.Id, o.Titulo, o.Criterio, o.OddOriginal, o.OddTurbinada, o.Fator, o.ValorMaximo,
+        o.Pernas.Select(p =>
+        {
+            var v = book.ObterVinculo(p.Selecao);
+            return new PernaTurbinadaResposta(p.Jogo.Value, p.Mercado.Value, p.Selecao.Value, v?.RotuloSelecao ?? p.Selecao.Value,
+                v?.NomeMercado ?? p.Mercado.Value, v is { Mandante: { } m, Visitante: { } vi } ? $"{m} x {vi}" : p.Jogo.Value,
+                p.OddOriginal, p.OddTurbinada, p.Versao);
+        }).ToList(),
+        o.Pernas.FirstOrDefault()?.Jogo.Value);
 }
 
 /// <summary>Dev: Selecao + Odd muda o preco; Mercado (ou a selecao dele) + MercadoAberto suspende/reabre.</summary>

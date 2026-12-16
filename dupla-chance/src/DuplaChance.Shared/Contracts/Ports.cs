@@ -245,7 +245,20 @@ public sealed record PernaTurbinada(FixtureId Jogo, MarketId Mercado, SelectionI
 /// com a odd ofertada multiplicada por um fator (clampada nos tetos). Id deterministico: muda quando muda qualquer preco.
 /// </summary>
 public sealed record OfertaTurbinada(string Id, string Titulo, string Criterio, IReadOnlyList<PernaTurbinada> Pernas,
-    decimal OddOriginal, decimal OddTurbinada, decimal Fator, decimal ValorMaximo);
+    decimal OddOriginal, decimal OddTurbinada, decimal Fator, decimal ValorMaximo,
+    // aditivo (same-game): o combo e UM jogo, precificado pela probabilidade conjunta do modelo de gols. Probabilidade =
+    // P(todas ganham | nenhuma devolve); Margem = a implicita na odd turbinada (1/(P x odd) - 1), usada para re-precificar
+    // o bloco se uma perna anular; Hold = 1 - P x OddTurbinada (a vantagem da casa depois do boost).
+    ParametrosModeloGols? Modelo = null, decimal? Probabilidade = null, decimal? Margem = null, decimal? Hold = null);
+
+/// <summary>
+/// Aposta sugerida de um jogo (aditivo): combo same-game montado pelo modelo, sem boost (Fator 1), com hold alvo da casa.
+/// O aceite honra a odd da oferta vigente pelo mesmo caminho da turbinada (ITurbinadasPort.Vigente).
+/// </summary>
+public interface ISugestaoJogoPort
+{
+    OfertaTurbinada? Sugerida(FixtureId jogo);
+}
 
 /// <summary>Ofertas turbinadas vigentes (o aceite honra a odd turbinada so de oferta que ainda vale, com os precos de agora).</summary>
 public interface ITurbinadasPort

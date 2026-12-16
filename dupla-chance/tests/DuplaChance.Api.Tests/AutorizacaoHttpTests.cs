@@ -122,6 +122,26 @@ public sealed class AutorizacaoHttpTests
     }
 
     [Fact]
+    public async Task Aposta_sugerida_do_jogo_e_publica_e_so_do_proprio_jogo()
+    {
+        var jogos = (await ApiFixture.LerAsync(await _api.Http().GetAsync("/api/ingestao/precos"))).EnumerateArray()
+            .Select(j => j.GetProperty("jogo").GetString()!).ToList();
+        var comSugestao = 0;
+        foreach (var jogo in jogos)
+        {
+            var r = await _api.Http().GetAsync($"/api/vitrine/jogos/{Uri.EscapeDataString(jogo)}/sugerida");
+            r.StatusCode.Should().BeOneOf(HttpStatusCode.OK, HttpStatusCode.NoContent);
+            if (r.StatusCode != HttpStatusCode.OK) continue;
+            comSugestao++;
+            var o = await ApiFixture.LerAsync(r);
+            o.GetProperty("jogo").GetString().Should().Be(jogo);
+            o.GetProperty("pernas").EnumerateArray().Should().OnlyContain(p => p.GetProperty("jogo").GetString() == jogo);
+            o.GetProperty("fator").GetDecimal().Should().Be(1m);
+        }
+        comSugestao.Should().BeGreaterThan(0, "o feed simulado tem 1x2 + totais: o modelo monta o combo");
+    }
+
+    [Fact]
     public async Task Precos_trazem_os_metadados_do_jogo_para_agrupar_por_liga()
     {
         var jogos = (await ApiFixture.LerAsync(await _api.Http().GetAsync("/api/ingestao/precos"))).EnumerateArray().ToList();
