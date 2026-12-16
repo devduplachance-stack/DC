@@ -149,3 +149,29 @@ public interface IFonteResultado
 {
     event Action<JogoEncerrado>? JogoEncerrado;
 }
+
+// ===== ADITIVO (Fase 2, odds-api.io): liquidacao externa da cauda longa =====
+
+/// <summary>Uma selecao a gradar fora: Ref ecoado de volta (id da selecao no bilhete).</summary>
+public sealed record SelecaoGradeExterna(
+    string Ref, string FixtureId, string TipoMercado, string Opcao, string? NomeMercado = null);
+
+/// <summary>
+/// Veredito externo de uma selecao. Resultado null = sem veredito (pendente ou ingradavel). Final = pode
+/// parar de perguntar. Ingradavel + Final = vai para o gerente (liquidacao manual).
+/// </summary>
+public sealed record GradeExterna(
+    string Ref, SettlementResult? Resultado, bool Final, bool Ingradavel = false, string? Motivo = null);
+
+/// <summary>
+/// Liquidacao de mercados que o placar nao resolve (escanteios, cartoes, props) por um provedor externo.
+/// Sem implementacao registrada, nada muda: esses mercados seguem aguardando o gerente.
+/// </summary>
+public interface ILiquidacaoExternaPort
+{
+    /// <summary>Esse mercado desse jogo e liquidado por fora?</summary>
+    bool Atende(string fixtureId, string tipoMercado);
+
+    /// <summary>Gradea um lote (o provedor quebra em chamadas); um veredito por selecao pedida, na ordem.</summary>
+    Task<IReadOnlyList<GradeExterna>> GradarAsync(IReadOnlyList<SelecaoGradeExterna> selecoes, CancellationToken ct);
+}

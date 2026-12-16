@@ -4,7 +4,8 @@ using Microsoft.Extensions.Logging;
 namespace DuplaChance.Ingestao;
 
 /// <summary>
-/// Job da fonte real: a cada Feed:IntervaloAtualizacao (padrao 4h, minimo 30 min) atualiza o price
+/// Job da fonte real: a cada Feed:IntervaloAtualizacao (padrao 4h, minimo 30 min; odds-api.io: Feed:OddsApiIo:IntervaloPreJogo,
+/// minimo 1 min) atualiza o price
 /// book. E a UNICA coisa que chama o provedor depois do seed; requisicao de usuario so le o book.
 /// Falha nunca derruba a API: loga e tenta no proximo ciclo.
 /// </summary>
@@ -19,10 +20,13 @@ internal sealed class AtualizacaoPeriodicaPrecos : BackgroundService
     private readonly ILogger<AtualizacaoPeriodicaPrecos> _log;
 
     public AtualizacaoPeriodicaPrecos(
-        AtualizadorPrecos atualizador, TimeSpan intervalo, TimeProvider relogio, ILogger<AtualizacaoPeriodicaPrecos> log)
+        AtualizadorPrecos atualizador, TimeSpan intervalo, TimeProvider relogio, ILogger<AtualizacaoPeriodicaPrecos> log,
+        TimeSpan? minimo = null)
     {
         _atualizador = atualizador;
-        _intervalo = intervalo < Minimo ? Minimo : intervalo;
+        // Minimo por fonte: 30 min nas de cota mensal (The Odds API, API-Football); a odds-api.io (cota por hora) passa 1 min.
+        var piso = minimo ?? Minimo;
+        _intervalo = intervalo < piso ? piso : intervalo;
         _relogio = relogio;
         _log = log;
     }

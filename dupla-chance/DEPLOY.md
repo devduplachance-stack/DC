@@ -79,9 +79,23 @@ O `ASPNETCORE_ENVIRONMENT=Production` já vem na imagem.
 | `Jwt__ValidadeMinutos` | `60` | validade do token |
 | `LimiteLogin__Requisicoes` / `__JanelaSegundos` | `10` / `60` | rate limit do login por IP |
 | `Liquidacao__ReconciliacaoIntervaloSegundos` | `60` | reconciliação da liquidação |
+| `Liquidacao__ExternaIntervaloSegundos` | `60` | job da liquidação externa (cauda longa via `/settlements/grade`); mínimo 60 s. Só age com `Feed__Fonte=oddsapiio` + `Feed__OddsApiIo__LiquidacaoExterna=true` |
 | `Serilog__MinimumLevel__Default` | `Information` | nível de log |
 | `TheSportsDb__ApiKey` | `123` (chave pública de teste) | origem dos escudos |
 | `TheOddsApi__ApiKey`, `ApiFootball__ApiKey` | — | só se `Feed__Fonte` for uma fonte real (não nesta fase) |
+| `Feed__OddsApiIo__ApiKey` | — (**segredo**: Secret Manager) | só com `Feed__Fonte=oddsapiio`. Sem ela a fonte fica dormente e o fallback cai no simulado |
+| `Feed__OddsApiIo__Bookmakers` | `Bet365,Betfair Exchange` | casas pedidas (nomes exatos de `/bookmakers`; o plano limita quantas). Incluir `ON Sharp` se a conta tiver |
+| `Feed__OddsApiIo__IntervaloPreJogo` | `00:05:00` | polling pré-jogo (mínimo 1 min). ~25–40 req por rodada com as 24 competições → ~300–500 req/h; plano pago: 5000/h |
+| `Feed__OddsApiIo__WebSocket` | `false` | ao vivo real: UMA conexão `wss://api.odds-api.io/v3/ws` (add-on pago, 2x o preço do REST; até 2 conexões por chave — não rodar 2 réplicas com WS ligado). Pré-jogo segue no REST. O simulador ao vivo nunca roda com oddsapiio |
+| `Feed__OddsApiIo__MaxIdadeOddAoVivoSegundos` | `180` | odd ao vivo mais velha que isto fecha o mercado até a próxima atualização |
+| `Feed__OddsApiIo__ReconexaoInicialSegundos` / `__ReconexaoMaximaSegundos` | `2` / `60` | backoff de reconexão do WS (429 respeita o `Retry-After`; 1013 ≥ 5 s) |
+| `Feed__OddsApiIo__VarreduraAoVivoSegundos` | `300` | rebusca de placar/status por `GET /events` (score/status não têm replay) |
+| `Feed__OddsApiIo__LiquidacaoExterna` | `true` | escanteios/cartões ofertados (margem exótica) e liquidados pelo `POST /settlements/grade`; `false` = nem são ofertados |
+| `Feed__OddsApiIo__Props` | `false` | Player Props (NBA/NFL) — mapeáveis, desligados por padrão |
+| `Precificacao__Margens__<Familia>` | ver appsettings | margem sobre a prob. justa por família (`Resultado3Vias` 6%, `TotalGols` 5%, `Escanteios` 9%...); o fator global do admin vem depois, na oferta |
+| `Precificacao__PenalidadeVarejo` | `0.02` | pontos a mais quando a âncora é de 1 casa só (varejo) |
+| `Feed__OddsApiIo__Referencia__Hierarquia__0..3` | `sharp`,`exchange`,`mediana`,`unica` | ordem da referência sem vig por mercado |
+| `Feed__OddsApiIo__Ligas__<slug>` | — | override: slug do odds-api.io → sport_key do catálogo (ex.: `Feed__OddsApiIo__Ligas__brazil-serie-a=soccer_brazil_campeonato`), se o log avisar competição sem par |
 
 ### Não definir em produção
 

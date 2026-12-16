@@ -1,5 +1,7 @@
 using DuplaChance.Ingestao.ApiFootball;
 using DuplaChance.Ingestao.Escudos;
+using DuplaChance.Ingestao.OddsApiIo;
+using DuplaChance.Ingestao.Precificacao;
 using DuplaChance.Ingestao.TheOddsApi;
 using DuplaChance.Seguranca;
 using DuplaChance.Shared.Contracts;
@@ -34,6 +36,10 @@ public sealed class IngestaoModule : IModule
         services.AddSingleton<IOddsIngestionPort>(sp => sp.GetRequiredService<PriceBookOddsPort>());
 
         services.AddSingleton<FeedSimulado>();
+        // Precificacao (prob. justa -> odd base por familia x tier da ancora): reutilizavel por qualquer fonte;
+        // hoje so a odds-api.io usa. O fator global segue na oferta (PriceBookOddsPort).
+        services.Configure<PrecificacaoOpcoes>(config.GetSection(PrecificacaoOpcoes.Secao));
+        services.TryAddSingleton<IPrecificador, Precificador>();
         RegistrarFonte(services, config);
 
         services.AddSingleton<AtualizadorPrecos>();
@@ -86,9 +92,10 @@ public sealed class IngestaoModule : IModule
     public const string FonteSimulado = "simulado";
     public const string FonteApiFootball = "apifootball";
     public const string FonteTheOddsApi = "theoddsapi";
+    public const string FonteOddsApiIo = "oddsapiio";
 
     /// <summary>
-    /// Feed:Fonte = simulado (padrao) | apifootball | theoddsapi. Com uma fonte real: cliente HTTP, fonte real com
+    /// Feed:Fonte = simulado (padrao) | apifootball | theoddsapi | oddsapiio. Com uma fonte real: cliente HTTP, fonte real com
     /// fallback para o simulado e o job periodico (o unico que chama o provedor depois do seed).
     /// Sem chave, a fonte real nem chama a API: cai no simulado com log.
     /// </summary>
@@ -129,14 +136,57 @@ public sealed class IngestaoModule : IModule
                 RegistrarFonteReal<TheOddsApiFeedSource>(services, config);
                 return;
 
+            case FonteOddsApiIo:
+                services.Configure<OddsApiIoOpcoes>(config.GetSection(OddsApiIoOpcoes.Secao));
+                services.Configure<FeedTenisOpcoes>(config.GetSection(FeedTenisOpcoes.Secao));
+                services.AddHttpClient(OddsApiIoClient.NomeHttpClient, (sp, http) =>
+                        http.Timeout = TimeSpan.FromSeconds(Math.Max(1, sp.GetRequiredService<IOptions<OddsApiIoOpcoes>>().Value.TimeoutSegundos)))
+                    // Respostas sempre gzip (doc do odds-api.io).
+                    .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler
+                    {
+                        AutomaticDecompression = System.Net.DecompressionMethods.GZip | System.Net.DecompressionMethods.Deflate,
+                    })
+                    // A chave vai na query (apiKey): sem os loggers do IHttpClientFactory, que logam a URL inteira.
+                    .RemoveAllLoggers();
+                services.AddSingleton(sp => new OddsApiIoClient(
+                    sp.GetRequiredService<IHttpClientFactory>(), sp.GetRequiredService<IOptions<OddsApiIoOpcoes>>(),
+                    sp.GetRequiredService<TimeProvider>()));
+                services.AddSingleton<OddsApiIoFeedSource>();
+                services.AddSingleton<DiagnosticoOddsApiIo>();
+                // Polling pre-jogo proprio (cota por hora, nao por mes): Feed:OddsApiIo:IntervaloPreJogo, minimo 1 min.
+                var opcoesOi = config.GetSection(OddsApiIoOpcoes.Secao).Get<OddsApiIoOpcoes>() ?? new OddsApiIoOpcoes();
+                // Ao vivo (Fase 2): Feed:OddsApiIo:WebSocket=true -> UMA conexao WS (OddsApiIoAoVivo). O simulador ao
+                // vivo nunca e registrado aqui (so no ramo simulado): os jogos ao vivo sao reais.
+                if (opcoesOi.WebSocket)
+                {
+                    services.AddSingleton(sp => new ProcessadorAoVivo(
+                        sp.GetRequiredService<PriceBook>(), sp.GetRequiredService<FonteResultados>(), sp.GetRequiredService<IPrecificador>(),
+                        sp.GetRequiredService<IOptions<OddsApiIoOpcoes>>().Value, sp.GetRequiredService<TimeProvider>(),
+                        sp.GetRequiredService<ILoggerFactory>().CreateLogger<ProcessadorAoVivo>()));
+                    services.AddSingleton<IEstadoAoVivo>(sp => sp.GetRequiredService<ProcessadorAoVivo>());
+                    services.AddSingleton<Func<IConexaoWs>>(_ => () => new ConexaoWsCliente());
+                    services.AddHostedService(sp => new OddsApiIoAoVivo(
+                        sp.GetRequiredService<OddsApiIoClient>(), sp.GetRequiredService<ProcessadorAoVivo>(),
+                        sp.GetRequiredService<Func<IConexaoWs>>(), sp.GetRequiredService<IOptions<OddsApiIoOpcoes>>(),
+                        sp.GetRequiredService<TimeProvider>(), sp.GetRequiredService<ILogger<OddsApiIoAoVivo>>(),
+                        sp.GetRequiredService<IOptions<FeedTenisOpcoes>>()));
+                }
+                // Cauda longa (escanteios/cartoes/props) liquidada pelo POST /settlements/grade (job LiquidacaoExterna do
+                // Orquestrador). Feed:OddsApiIo:LiquidacaoExterna (padrao true); false = esses mercados nem sao ofertados.
+                if (opcoesOi.LiquidacaoExterna)
+                    services.AddSingleton<ILiquidacaoExternaPort, LiquidacaoExternaOddsApiIo>();
+                RegistrarFonteReal<OddsApiIoFeedSource>(services, config, opcoesOi.IntervaloPreJogo, TimeSpan.FromMinutes(1));
+                return;
+
             default:
                 throw new InvalidOperationException(
-                    $"Feed:Fonte '{config["Feed:Fonte"]}' invalida. Use '{FonteSimulado}', '{FonteApiFootball}' ou '{FonteTheOddsApi}'.");
+                    $"Feed:Fonte '{config["Feed:Fonte"]}' invalida. Use '{FonteSimulado}', '{FonteApiFootball}', '{FonteTheOddsApi}' ou '{FonteOddsApiIo}'.");
         }
     }
 
     /// <summary>Fonte real embrulhada no fallback para o simulado (Feed:FallbackSimulado) + o job periodico.</summary>
-    private static void RegistrarFonteReal<TFonte>(IServiceCollection services, IConfiguration config)
+    private static void RegistrarFonteReal<TFonte>(
+        IServiceCollection services, IConfiguration config, TimeSpan? intervalo = null, TimeSpan? minimo = null)
         where TFonte : class, IOddsFeedSource
     {
         services.AddSingleton<IOddsFeedSource>(sp => new FonteOddsComFallback(
@@ -146,9 +196,10 @@ public sealed class IngestaoModule : IModule
             sp.GetRequiredService<ILogger<FonteOddsComFallback>>()));
         services.AddHostedService(sp => new AtualizacaoPeriodicaPrecos(
             sp.GetRequiredService<AtualizadorPrecos>(),
-            config.GetValue("Feed:IntervaloAtualizacao", AtualizacaoPeriodicaPrecos.Padrao),
+            intervalo ?? config.GetValue("Feed:IntervaloAtualizacao", AtualizacaoPeriodicaPrecos.Padrao),
             sp.GetRequiredService<TimeProvider>(),
-            sp.GetRequiredService<ILogger<AtualizacaoPeriodicaPrecos>>()));
+            sp.GetRequiredService<ILogger<AtualizacaoPeriodicaPrecos>>(),
+            minimo));
     }
 
     public void MapearEndpoints(IEndpointRouteBuilder endpoints)
@@ -159,6 +210,7 @@ public sealed class IngestaoModule : IModule
             // So com a fonte respectiva ativa; a cota vem dos headers da ultima chamada (nao chama a API).
             var cota = sp.GetService<ApiFootballClient>()?.CotaAtual;
             var cotaTheOddsApi = sp.GetService<TheOddsApiClient>()?.CotaAtual;
+            var cotaOddsApiIo = sp.GetService<OddsApiIoClient>()?.CotaAtual;
             return Results.Ok(new
             {
                 modulo = "Ingestao",
@@ -169,13 +221,14 @@ public sealed class IngestaoModule : IModule
                 ultimaAtualizacao = book.UltimaAtualizacao,
                 cotaApiFootball = cota,
                 cotaTheOddsApi,
+                cotaOddsApiIo,
             });
         }).WithTags("Ingestao");
 
         // Publico (vitrine do site): visitante ve jogos e odds sem login. So leitura do book; apostar,
         // saldo e conta continuam exigindo token.
         // Odd servida = odd ofertada (PriceBookOddsPort.Ofertar, com o fator global), a mesma que a aceitacao confere.
-        endpoints.MapGet("/api/ingestao/precos", Ok<List<PrecosJogoResposta>> (PriceBook book, PriceBookOddsPort odds) =>
+        endpoints.MapGet("/api/ingestao/precos", Ok<List<PrecosJogoResposta>> (PriceBook book, PriceBookOddsPort odds, IServiceProvider sp) =>
             // Jogo encerrado ou abandonado nao e vitrine: sai da lista. (Os bilhetes guardam os nomes no aceite.)
             TypedResults.Ok(book.Listar().Where(j => j.Jogo.Status is not (FixtureStatus.Finished or FixtureStatus.Abandoned)).Select(j => new PrecosJogoResposta(
                 j.Jogo.Id.Value,
@@ -203,7 +256,9 @@ public sealed class IngestaoModule : IModule
                 j.Jogo.Cidade,
                 j.Jogo.Arbitro,
                 j.Jogo.ArbitroPais,
-                Esportes.DoJogo(j.Jogo))).ToList()))
+                Esportes.DoJogo(j.Jogo),
+                // Ao vivo real (odds-api.io WS): placar e relogio; null sem o WebSocket ou fora do ao vivo.
+                sp.GetService<IEstadoAoVivo>()?.Obter(j.Jogo.Id) is { } av ? new AoVivoResposta(av.PlacarCasa, av.PlacarFora, av.Minuto, av.SegundosJogados, av.RelogioRodando, av.Suspenso) : null)).ToList()))
             .AllowAnonymous()
             .WithTags("Ingestao");
 
@@ -227,6 +282,17 @@ public sealed class IngestaoModule : IModule
             ServirEscudo(await cache.ObterAsync(chave, ct), opcoes.Value, http))
             .AllowAnonymous()
             .ExcludeFromDescription(); // imagem, nao JSON: fora do OpenAPI/schema.d.ts
+
+        // Diagnostico do odds-api.io (so gestao; 404 sem Feed:Fonte=oddsapiio ou sem chave): ligas casadas/sem par
+        // e cobertura REAL por casa/mercado numa amostra. Observabilidade: nao mexe no preco.
+        endpoints.MapGet("/api/backoffice/oddsapiio/diagnostico", async Task<IResult> (IServiceProvider sp, int? amostra, CancellationToken ct) =>
+            {
+                if (sp.GetService<DiagnosticoOddsApiIo>() is not { Disponivel: true } diagnostico)
+                    return Results.NotFound(new { erro = "odds-api.io inativa: requer Feed:Fonte=oddsapiio e Feed:OddsApiIo:ApiKey" });
+                return Results.Ok(await diagnostico.ExecutarAsync(amostra ?? 10, ct));
+            })
+            .RequireAuthorization(new AuthorizeAttribute { Roles = Perfis.Gestao })
+            .WithTags("BackOffice");
 
         // So em Development (gestao): refazer a carga de precos a mao. Em producao quem atualiza e o JOB
         // (AtualizacaoPeriodicaPrecos, com Feed:Fonte=apifootball|theoddsapi); nao ha endpoint. Cada chamada

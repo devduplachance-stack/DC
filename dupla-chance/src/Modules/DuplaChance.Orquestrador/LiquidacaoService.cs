@@ -58,13 +58,15 @@ public sealed class LiquidacaoService
     private readonly TravaLiquidacao _trava;
     private readonly BarramentoBilhetes? _barramento;
     private readonly AvaliadorMercado _avaliador;
+    private readonly ILiquidacaoExternaPort? _externa;
 
     /// <param name="auditoria">Trilha de auditoria. Sem ela (testes de regra), nada e auditado.</param>
     /// <param name="barramento">Push "bilhete liquidado" para o navegador do cliente. Sem ele, nada e publicado.</param>
     public LiquidacaoService(
         OrquestradorDbContext db, IWalletService carteira,
         IRegistroAuditoria? auditoria = null, ILogger<LiquidacaoService>? log = null,
-        TravaLiquidacao? trava = null, BarramentoBilhetes? barramento = null, AvaliadorMercado? avaliador = null)
+        TravaLiquidacao? trava = null, BarramentoBilhetes? barramento = null, AvaliadorMercado? avaliador = null,
+        ILiquidacaoExternaPort? externa = null)
     {
         _db = db;
         _carteira = carteira;
@@ -73,6 +75,7 @@ public sealed class LiquidacaoService
         _trava = trava ?? new TravaLiquidacao();
         _barramento = barramento;
         _avaliador = avaliador ?? AvaliadorMercado.Padrao;
+        _externa = externa;
     }
 
     /// <summary>
@@ -237,7 +240,13 @@ public sealed class LiquidacaoService
                     }
                     else if (s.MarcarAguardandoManual(placar))
                     {
-                        AlertarManual(bilhete, s, placar, agora);
+                        // Cauda longa com liquidacao externa (escanteios/cartoes/props): segue retida, mas quem
+                        // resolve e o LiquidacaoExterna (grade), nao o gerente. Sem porta: alerta o gerente.
+                        if (AtendidaPorFora(s))
+                            _log.LogInformation("Selecao {Selecao} do bilhete {Bilhete} aguardando liquidacao externa",
+                                s.SelectionId, bilhete.Id);
+                        else
+                            AlertarManual(bilhete, s, placar, agora);
                     }
                 }
 
@@ -281,6 +290,83 @@ public sealed class LiquidacaoService
         }
     }
 
+    /// <summary>A selecao e de mercado liquidado por fora (ILiquidacaoExternaPort)?</summary>
+    public bool AtendidaPorFora(BilheteSelecao s)
+        => _externa is not null
+           && _externa.Atende(s.FixtureId, AvaliadorMercado.TipoEOpcao(s.FixtureId, s.MarketId, s.SelectionId).Tipo);
+
+    /// <summary>
+    /// Aplica vereditos EXTERNOS (POST /settlements/grade) a selecoes retidas (AguardandoManual). Cada veredito
+    /// apura a sua selecao (uma vez so: ja apurada e pulada); cada bilhete Aberto que ficou decidido fecha
+    /// pelo mesmo caminho do automatico: CalculoRetorno -> credito com a chave premio:{bilhete} -> auditoria
+    /// (Sistema, com a fonte) -> push. Idempotente: repetir o mesmo lote nao credita de novo.
+    /// </summary>
+    /// <param name="vereditos">Id da selecao (BilheteSelecao.Id) -> resultado (Won, Lost, Void, HalfWon, HalfLost).</param>
+    public IReadOnlyList<LiquidacaoResultado> AplicarResultadosExternos(
+        IReadOnlyDictionary<long, SettlementResult> vereditos, string fonte, DateTimeOffset agora)
+    {
+        _trava.Semaforo.Wait();
+        try
+        {
+            agora = agora.ToUniversalTime();
+            var ids = vereditos.Keys.ToList();
+            var bilhetes = _db.Bilhetes.Include(b => b.Selecoes)
+                .Where(b => b.Selecoes.Any(s => ids.Contains(s.Id)))
+                .OrderBy(b => b.CriadoEm)
+                .ToList();
+            var liquidados = new List<LiquidacaoResultado>();
+            foreach (var bilhete in bilhetes)
+            {
+                var aplicadas = new List<string>();
+                foreach (var s in bilhete.Selecoes.Where(s => vereditos.ContainsKey(s.Id) && s.Resultado is null))
+                {
+                    if (ResultadoSelecao.De(vereditos[s.Id]) is not { } r) continue; // Pending: nada a fazer
+                    if (s.Apurar(r, placar: null))
+                        aplicadas.Add($"{s.SelectionId}={r.Resultado}");
+                }
+                if (aplicadas.Count == 0) continue;
+
+                var (status, valorPago) = bilhete.Status == StatusBilhete.Aberto
+                    ? CalculoRetorno.Calcular(bilhete.Valor, bilhete.Selecoes.Select(s => (s.Odd, s.ResultadoApurado)).ToList())
+                    : (StatusBilhete.Aberto, 0m);
+                if (status == StatusBilhete.Aberto)
+                {
+                    _db.SaveChanges();
+                    continue;
+                }
+
+                Fechar(bilhete, status, valorPago, agora);
+                liquidados.Add(Estado(bilhete, liquidou: true));
+                Auditar(bilhete, Ator.Sistema, agora, new Dictionary<string, string?>
+                {
+                    ["fonte"] = fonte,
+                    ["apuradasPorFora"] = string.Join(", ", aplicadas),
+                    ["selecoes"] = string.Join(", ", bilhete.Selecoes.Select(s => $"{s.SelectionId}={s.Resultado?.ToString() ?? "Pendente"}")),
+                });
+                Publicar(bilhete);
+            }
+            _log.LogInformation("Liquidacao externa ({Fonte}): {Vereditos} vereditos, {Liquidados} bilhetes liquidados",
+                fonte, vereditos.Count, liquidados.Count);
+            return liquidados;
+        }
+        finally
+        {
+            _trava.Semaforo.Release();
+        }
+    }
+
+    /// <summary>
+    /// O provedor externo desistiu da selecao (ingradavel e final): passa para o gerente, com o motivo, pelo
+    /// mesmo alerta da liquidacao manual (log + auditoria LiquidacaoPendenteManual). A selecao segue retida.
+    /// </summary>
+    public void EncaminharAoGerente(long selecaoId, string motivo, DateTimeOffset agora)
+    {
+        var s = _db.Set<BilheteSelecao>().FirstOrDefault(x => x.Id == selecaoId);
+        if (s is null || s.Resultado is not null) return;
+        var bilhete = _db.Bilhetes.First(b => b.Id == s.BilheteId);
+        AlertarManual(bilhete, s, new PlacarFinal(s.PlacarCasa ?? 0, s.PlacarFora ?? 0), agora.ToUniversalTime(), motivo);
+    }
+
     /// <summary>Resultado da selecao, ou null quando o mercado nao e liquidavel automaticamente.</summary>
     private ResultadoSelecao? AvaliarSelecao(
         BilheteSelecao s, JogoEncerrado fim, PlacarFinal placar, bool jogoAnulado, HashSet<string> anulados)
@@ -299,7 +385,7 @@ public sealed class LiquidacaoService
     }
 
     /// <summary>Mercado nao liquidavel: alerta no log e na auditoria (uma vez por selecao) para o gerente.</summary>
-    private void AlertarManual(Bilhete bilhete, BilheteSelecao s, PlacarFinal placar, DateTimeOffset agora)
+    private void AlertarManual(Bilhete bilhete, BilheteSelecao s, PlacarFinal placar, DateTimeOffset agora, string? motivo = null)
     {
         var (tipo, opcao) = AvaliadorMercado.TipoEOpcao(s.FixtureId, s.MarketId, s.SelectionId);
         _log.LogWarning(
@@ -313,7 +399,7 @@ public sealed class LiquidacaoService
                 ["placar"] = $"{placar.Casa}-{placar.Fora}",
                 ["selecao"] = s.SelectionId,
                 ["mercado"] = tipo,
-                ["motivo"] = "mercado não liquidável automaticamente: aguardando liquidação manual",
+                ["motivo"] = motivo ?? "mercado não liquidável automaticamente: aguardando liquidação manual",
             }, agora), _log);
     }
 

@@ -149,6 +149,12 @@ public sealed class LiquidacaoOpcoes
     public bool ReconciliacaoHabilitada { get; set; } = true;
 
     public int ReconciliacaoIntervaloSegundos { get; set; } = 60;
+
+    /// <summary>
+    /// Liquidacao externa (cauda longa via ILiquidacaoExternaPort): intervalo do job. Minimo 60 s (o provedor
+    /// pede reenvio no maximo 1x por minuto por selecao). So roda com a porta registrada.
+    /// </summary>
+    public int ExternaIntervaloSegundos { get; set; } = 60;
 }
 
 /// <summary>

@@ -42,6 +42,8 @@ public sealed class OrquestradorModule : IModule
         services.TryAddSingleton<BarramentoBilhetes>();
         services.TryAddSingleton(sp => new AvaliadorMercado(sp.GetServices<IAvaliadorMercado>()));
         services.AddHostedService<LiquidacaoAutomatica>();
+        // Cauda longa (escanteios/cartoes/props) por um provedor externo: so age se a Ingestao registrar a porta.
+        services.AddHostedService<LiquidacaoExterna>();
         services.AddScoped<IBilheteConsulta, BilheteConsulta>();
     }
 

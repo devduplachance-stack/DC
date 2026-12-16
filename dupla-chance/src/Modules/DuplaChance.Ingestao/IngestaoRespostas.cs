@@ -37,7 +37,14 @@ public sealed record PrecosJogoResposta(
     string? Cidade = null,
     string? Arbitro = null,
     string? ArbitroPais = null,
-    string Esporte = Esportes.Futebol);
+    string Esporte = Esportes.Futebol,
+    AoVivoResposta? AoVivo = null);
+
+/// <summary>
+/// Estado ao vivo REAL (odds-api.io pelo WebSocket): placar, minuto/segundos (contados para frente entre os
+/// clocks do servidor enquanto o relogio corre) e se os mercados estao suspensos por gol. Null nas outras fontes.
+/// </summary>
+public sealed record AoVivoResposta(int? PlacarCasa, int? PlacarFora, int? Minuto, int? SegundosJogados, bool? RelogioRodando, bool Suspenso);
 
 public sealed record PrecosMercadoResposta(
     string Mercado,
