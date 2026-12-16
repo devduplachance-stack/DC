@@ -141,7 +141,7 @@ public sealed class IdentidadeModule : IModule
             (LoginRequest req, AutenticacaoService autenticacao, HttpContext http, ILoggerFactory logs) =>
         {
             // IP de cliente resolvido pelo ForwardedHeaders (o mesmo que chaveia o rate limit), para conferir no
-            // 1o deploy que e o do cliente e nao o da infra do Google. Junto: o X-Forwarded-For como chegou
+            // 1o deploy que e o do cliente e nao o da infra do proxy. Junto: o X-Forwarded-For como chegou
             // (guardado antes do middleware, que o reescreve) e o IP da conexao (X-Original-For, o salto).
             logs.CreateLogger(LogLogin).LogInformation(
                 "Login: tentativa do IP de cliente {IpCliente} (X-Forwarded-For recebido: {XForwardedFor}; conexao de {IpConexao})",

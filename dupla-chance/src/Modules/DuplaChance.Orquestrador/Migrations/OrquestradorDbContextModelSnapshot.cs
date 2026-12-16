@@ -140,11 +140,38 @@ namespace DuplaChance.Orquestrador.Migrations
                     b.Property<decimal>("Odd")
                         .HasColumnType("numeric(18,6)");
 
+                    b.Property<decimal?>("MargemPerna")
+                        .HasColumnType("numeric(9,6)");
+
+                    b.Property<decimal?>("OddBasePerna")
+                        .HasColumnType("numeric(18,6)");
+
+                    b.Property<decimal?>("OddPerna")
+                        .HasColumnType("numeric(18,6)");
+
+                    b.Property<double?>("PernaLambdaCasa")
+                        .HasColumnType("double precision");
+
+                    b.Property<double?>("PernaLambdaFora")
+                        .HasColumnType("double precision");
+
+                    b.Property<double?>("PernaRho")
+                        .HasColumnType("double precision");
+
+                    b.Property<int?>("PernaSameGame")
+                        .HasColumnType("integer");
+
                     b.Property<int?>("PlacarCasa")
                         .HasColumnType("integer");
 
                     b.Property<int?>("PlacarFora")
                         .HasColumnType("integer");
+
+                    b.Property<decimal?>("ProbJustaAceite")
+                        .HasColumnType("numeric(9,6)");
+
+                    b.Property<decimal?>("ProbJustaFechamento")
+                        .HasColumnType("numeric(9,6)");
 
                     b.Property<string>("Resultado")
                         .HasMaxLength(20)
@@ -172,6 +199,38 @@ namespace DuplaChance.Orquestrador.Migrations
                     b.HasIndex("FixtureId");
 
                     b.ToTable("bilhete_selecao", (string)null);
+                });
+
+            modelBuilder.Entity("DuplaChance.Orquestrador.FechamentoClv", b =>
+                {
+                    b.Property<string>("SelectionId")
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)");
+
+                    b.Property<DateTimeOffset>("CapturadoEm")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("FixtureId")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)");
+
+                    b.Property<DateTimeOffset>("InicioJogo")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("MarketId")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)");
+
+                    b.Property<decimal>("ProbJusta")
+                        .HasColumnType("numeric(9,6)");
+
+                    b.HasKey("SelectionId");
+
+                    b.HasIndex("FixtureId");
+
+                    b.ToTable("fechamento_clv", (string)null);
                 });
 
             modelBuilder.Entity("DuplaChance.Orquestrador.ResultadoJogo", b =>

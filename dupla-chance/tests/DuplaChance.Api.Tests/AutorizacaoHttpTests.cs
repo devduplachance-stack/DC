@@ -96,6 +96,19 @@ public sealed class AutorizacaoHttpTests
     }
 
     [Fact]
+    public async Task Limites_da_casa_sao_publicos_e_vem_da_config_de_risco()
+    {
+        // A vitrine usa a odd maxima por selecao para desabilitar a celula do placar exato que o aceite recusaria.
+        var r = await _api.Http().GetAsync("/api/risco/limites");
+
+        r.StatusCode.Should().Be(HttpStatusCode.OK);
+        var corpo = await ApiFixture.LerAsync(r);
+        corpo.GetProperty("oddMaximaPorSelecao").GetDecimal().Should().Be(500m);
+        corpo.GetProperty("tetoOddCombinada").GetDecimal().Should().Be(1000m);
+        corpo.GetProperty("tetoRetornoPorBilhete").GetDecimal().Should().Be(50000m);
+    }
+
+    [Fact]
     public async Task Precos_trazem_os_metadados_do_jogo_para_agrupar_por_liga()
     {
         var jogos = (await ApiFixture.LerAsync(await _api.Http().GetAsync("/api/ingestao/precos"))).EnumerateArray().ToList();

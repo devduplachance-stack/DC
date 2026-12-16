@@ -162,6 +162,132 @@ public static class ModeloGols
         return Math.Max(1.01m, Math.Round(odd, 2, MidpointRounding.ToZero));
     }
 
+    // ===== ADITIVO (precificacao fiel, B1): mercados de gols derivados do placar final. Mesma funcao para PRECO
+    // (soma de P(i,j) do modelo) e LIQUIDACAO (placar final): consistencia por construcao. =====
+
+    /// <summary>Gols exatos: opcoes "0".."5" e "6+".</summary>
+    public static readonly string[] OpcoesGolsExatos = ["0", "1", "2", "3", "4", "5", "6+"];
+
+    /// <summary>Margem de vitoria: casa por 1, 2, 3+; empate; fora por 1, 2, 3+.</summary>
+    public static readonly string[] OpcoesMargemVitoria = ["casa-1", "casa-2", "casa-3+", "empate", "fora-1", "fora-2", "fora-3+"];
+
+    /// <summary>Placar exato publicado como mercado: grade 0..MaxPlacarGrade x 0..MaxPlacarGrade + "outro" (algum lado acima).</summary>
+    public const int MaxPlacarGrade = 4;
+    public const string OpcaoPlacarOutro = "outro";
+
+    /// <summary>
+    /// Desfecho de uma selecao de mercado DECIDIDO PELO PLACAR FINAL (superconjunto de <see cref="Desfecho"/>, que
+    /// segue sendo o escopo do Criar Aposta). Null = tipo/opcao nao coberto ou nao decidivel so pelo placar.
+    /// <list type="bullet">
+    /// <item>"dupla_chance" 1x/12/x2; "empate_anula" casa/fora (empate devolve);</item>
+    /// <item>"total_casa_{L}" / "total_fora_{L}" mais/menos (gols de um time; inteira devolve no empate da linha);</item>
+    /// <item>"sem_sofrer_casa" / "sem_sofrer_fora" sim/nao (o time nao sofre gol);</item>
+    /// <item>"par_impar" par/impar (0 gols = par); "gols_exatos" 0..5/6+; "faixa_gols" 0-1/2-3/4+;</item>
+    /// <item>"margem_vitoria" casa-1/casa-2/casa-3+/empate/fora-1/fora-2/fora-3+;</item>
+    /// <item>"times_marcam" ambos/so_casa/so_fora/nenhum;</item>
+    /// <item>"hcp_europeu_{L}" casa/empate/fora (3 vias, L inteira do mandante: casa + L contra fora);</item>
+    /// <item>"placar_exato" "{i}-{j}" ou "outro" (algum lado acima de MaxPlacarGrade).</item>
+    /// </list>
+    /// </summary>
+    public static DesfechoPerna? DesfechoMercado(string tipo, string opcao, int casa, int fora)
+    {
+        if (Desfecho(tipo, opcao, casa, fora) is { } d) return d;
+        var total = casa + fora;
+        if (tipo.StartsWith("total_casa_", StringComparison.Ordinal) || tipo.StartsWith("total_fora_", StringComparison.Ordinal))
+        {
+            if (LinhaMeia(tipo["total_casa_".Length..]) is not { } l) return null;
+            var margem = (tipo[6] == 'c' ? casa : fora) - l;
+            return opcao switch { "mais" => PorMargem(margem), "menos" => PorMargem(-margem), _ => null };
+        }
+        if (tipo.StartsWith("hcp_europeu_", StringComparison.Ordinal))
+        {
+            if (!decimal.TryParse(tipo["hcp_europeu_".Length..], NumberStyles.AllowLeadingSign | NumberStyles.AllowDecimalPoint,
+                    CultureInfo.InvariantCulture, out var l) || l != decimal.Truncate(l)) return null;
+            var dif = casa + (int)l - fora;
+            return opcao switch { "casa" => De(dif > 0), "empate" => De(dif == 0), "fora" => De(dif < 0), _ => null };
+        }
+        return (tipo, opcao) switch
+        {
+            ("dupla_chance", "1x") => De(casa >= fora),
+            ("dupla_chance", "12") => De(casa != fora),
+            ("dupla_chance", "x2") => De(fora >= casa),
+            ("empate_anula", "casa") => casa == fora ? DesfechoPerna.Devolve : De(casa > fora),
+            ("empate_anula", "fora") => casa == fora ? DesfechoPerna.Devolve : De(fora > casa),
+            ("sem_sofrer_casa", "sim") => De(fora == 0),
+            ("sem_sofrer_casa", "nao") => De(fora > 0),
+            ("sem_sofrer_fora", "sim") => De(casa == 0),
+            ("sem_sofrer_fora", "nao") => De(casa > 0),
+            ("par_impar", "par") => De(total % 2 == 0),
+            ("par_impar", "impar") => De(total % 2 == 1),
+            ("gols_exatos", "6+") => De(total >= 6),
+            ("gols_exatos", _) when int.TryParse(opcao, NumberStyles.None, CultureInfo.InvariantCulture, out var g) && g <= 5 => De(total == g),
+            ("faixa_gols", "0-1") => De(total <= 1),
+            ("faixa_gols", "2-3") => De(total is 2 or 3),
+            ("faixa_gols", "4+") => De(total >= 4),
+            ("margem_vitoria", _) => MargemVitoria(opcao, casa - fora),
+            ("times_marcam", "ambos") => De(casa > 0 && fora > 0),
+            ("times_marcam", "so_casa") => De(casa > 0 && fora == 0),
+            ("times_marcam", "so_fora") => De(casa == 0 && fora > 0),
+            ("times_marcam", "nenhum") => De(total == 0),
+            ("placar_exato", OpcaoPlacarOutro) => De(casa > MaxPlacarGrade || fora > MaxPlacarGrade),
+            _ => null,
+        };
+    }
+
+    private static DesfechoPerna? MargemVitoria(string opcao, int dif) => opcao switch
+    {
+        "empate" => De(dif == 0),
+        "casa-1" => De(dif == 1),
+        "casa-2" => De(dif == 2),
+        "casa-3+" => De(dif >= 3),
+        "fora-1" => De(dif == -1),
+        "fora-2" => De(dif == -2),
+        "fora-3+" => De(dif <= -3),
+        _ => null,
+    };
+
+    /// <summary>
+    /// Probabilidade JUSTA efetiva de uma selecao pelo modelo: P(ganha) / (1 - P(devolve)) (a odd justa de uma
+    /// selecao que pode devolver e (1 - P(push)) / P(ganha)). Null se nao coberta.
+    /// </summary>
+    public static double? ProbabilidadeMercado(double[,] m, string tipo, string opcao)
+    {
+        if (DesfechoMercado(tipo, opcao, 0, 0) is null) return null;
+        double ganha = 0, devolve = 0;
+        for (var i = 0; i <= MaxGols; i++)
+            for (var j = 0; j <= MaxGols; j++)
+            {
+                var d = DesfechoMercado(tipo, opcao, i, j);
+                if (d == DesfechoPerna.Ganha) ganha += m[i, j];
+                else if (d == DesfechoPerna.Devolve) devolve += m[i, j];
+            }
+        return devolve >= 1 ? 0 : ganha / (1 - devolve);
+    }
+
+    /// <summary>
+    /// Primeiro (ou ultimo) time a marcar: com gols como processos de Poisson de taxa constante, dado que houve
+    /// gol, cada gol e do mandante com probabilidade lambda_casa / (lambda_casa + lambda_fora), e o primeiro e o
+    /// ultimo gol tem a mesma lei (reversibilidade). P(nenhum) = P(0-0) da matriz. Devolve (casa, nenhum, fora).
+    /// </summary>
+    public static (double Casa, double Nenhum, double Fora) PrimeiroAMarcar(double[,] m, ParametrosModeloGols p)
+    {
+        var nenhum = m[0, 0];
+        var fracCasa = p.LambdaCasa / Math.Max(1e-12, p.LambdaCasa + p.LambdaFora);
+        return ((1 - nenhum) * fracCasa, nenhum, (1 - nenhum) * (1 - fracCasa));
+    }
+
+    /// <summary>
+    /// Primeiro/ultimo a marcar ("primeiro_marcar"/"ultimo_marcar" casa/nenhum/fora) quando o PLACAR FINAL decide:
+    /// 0-0 (nenhum) ou so um time marcou. Com os dois marcando, null: precisa da ordem dos gols (liquidacao externa).
+    /// </summary>
+    public static DesfechoPerna? DesfechoPrimeiroUltimo(string opcao, int casa, int fora)
+    {
+        if (opcao is not ("casa" or "nenhum" or "fora")) return null;
+        if (casa > 0 && fora > 0) return null;
+        var vencedor = casa == 0 && fora == 0 ? "nenhum" : casa > 0 ? "casa" : "fora";
+        return De(opcao == vencedor);
+    }
+
     private static DesfechoPerna De(bool ganha) => ganha ? DesfechoPerna.Ganha : DesfechoPerna.Perde;
 
     private static DesfechoPerna PorMargem(double margem)

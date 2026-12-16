@@ -157,6 +157,25 @@ public sealed class BilheteSelecao
     /// </summary>
     public bool AguardandoManual { get; private set; }
 
+    /// <summary>
+    /// CLV/hold: prob. JUSTA (sem margem) do preco aceito (a que a casa publicou junto da odd). Null = fonte sem prob.
+    /// justa ou perna de bloco same-game (a odd do bloco e combinada). Hold teorico da selecao = 1 - Odd x ProbJustaAceite.
+    /// </summary>
+    public decimal? ProbJustaAceite { get; private set; }
+
+    /// <summary>CLV: prob. justa de FECHAMENTO (ultimo preco pre-jogo), gravada na liquidacao. CLV = Odd x fechamento - 1.</summary>
+    public decimal? ProbJustaFechamento { get; private set; }
+
+    public void RegistrarProbJustaAceite(decimal? prob) => ProbJustaAceite ??= prob is > 0m and < 1m ? Math.Round(prob.Value, 6) : null;
+
+    /// <summary>Grava o fechamento (so a primeira vez). True se gravou.</summary>
+    public bool RegistrarFechamento(decimal? prob)
+    {
+        if (ProbJustaFechamento is not null || prob is not (> 0m and < 1m)) return false;
+        ProbJustaFechamento = Math.Round(prob.Value, 6);
+        return true;
+    }
+
     /// <summary>Grava o que o cliente viu (nomes e linha). So preenche o que ainda esta vazio.</summary>
     public bool Descrever(string? mandante, string? visitante, string? competicao, string? nomeMercado, string? rotuloSelecao, decimal? linha)
     {
@@ -223,6 +242,88 @@ public sealed class BilheteSelecao
     /// <summary>Resultado ja apurado, no formato do avaliador (nulo se ainda nao).</summary>
     public ResultadoSelecao? ResultadoApurado
         => Resultado is { } r ? new ResultadoSelecao(r, FatorDevolucao ?? 0m) : null;
+
+    // ===== ADITIVO: perna same-game (bloco "Criar aposta" dentro de um bilhete de pernas) =====
+    // Null = selecao simples (a perna e ela mesma). Preenchido = a selecao e um mercado de um BLOCO same-game:
+    // todas as selecoes do bloco tem o mesmo indice e os mesmos parametros (odd do bloco, odd base, margem e
+    // modelo de gols do aceite), para o bloco ser liquidado como unidade e re-precificado se um mercado anular.
+
+    /// <summary>Indice do bloco same-game no bilhete (1, 2...); null = perna simples.</summary>
+    public int? PernaSameGame { get; private set; }
+    /// <summary>Odd ofertada do bloco (com o fator global): a odd com que a perna entra no produto.</summary>
+    public decimal? OddPerna { get; private set; }
+    /// <summary>Odd do bloco antes do fator global (OddPerna / OddBasePerna = o fator do aceite).</summary>
+    public decimal? OddBasePerna { get; private set; }
+    public decimal? MargemPerna { get; private set; }
+    public double? PernaLambdaCasa { get; private set; }
+    public double? PernaLambdaFora { get; private set; }
+    public double? PernaRho { get; private set; }
+
+    public ParametrosModeloGols? ModeloPerna => PernaLambdaCasa is { } c && PernaLambdaFora is { } f && PernaRho is { } r
+        ? new ParametrosModeloGols(c, f, r) : null;
+
+    public void DefinirPernaSameGame(int perna, ParametrosModeloGols modelo, decimal margem, decimal oddPerna, decimal oddBase)
+    {
+        PernaSameGame = perna;
+        OddPerna = oddPerna;
+        OddBasePerna = oddBase;
+        MargemPerna = margem;
+        PernaLambdaCasa = modelo.LambdaCasa;
+        PernaLambdaFora = modelo.LambdaFora;
+        PernaRho = modelo.Rho;
+    }
+}
+
+/// <summary>
+/// Bilhete de PERNAS (aditivo): uma aposta, um valor, odd total = PRODUTO das odds das pernas. Perna = uma
+/// selecao simples OU um bloco same-game (varios mercados do mesmo jogo, precificados por correlacao).
+/// <list type="bullet">
+/// <item>Perna simples: como na multipla (ganha = odd, anulada = 1, meio resultado = o multiplicador).</item>
+/// <item>Bloco same-game, como UNIDADE: qualquer mercado perdido = perna perdida; todos ganhos = odd do bloco;
+/// todos anulados = 1; ganhos + anulados = bloco re-precificado nos ganhos (mesmo modelo, margem e fator do aceite,
+/// teto na odd do bloco).</item>
+/// </list>
+/// Depois, o CalculoRetorno de sempre: qualquer perna perdida = Perdido na hora (mesmo com outras pendentes);
+/// todas anuladas = Devolvido.
+/// </summary>
+public static class CalculoPernas
+{
+    public static bool TemBlocoSameGame(Bilhete b) => b.Selecoes.Any(s => s.PernaSameGame is not null);
+
+    public static (StatusBilhete Status, decimal ValorPago) Calcular(Bilhete b)
+        => CalculoRetorno.Calcular(b.Valor, Pernas(b));
+
+    /// <summary>Cada perna como (odd, resultado), na ordem do bilhete: simples como estao, blocos resolvidos.</summary>
+    public static IReadOnlyList<(decimal Odd, ResultadoSelecao? Resultado)> Pernas(Bilhete b)
+    {
+        var pernas = new List<(decimal, ResultadoSelecao?)>();
+        foreach (var g in b.Selecoes.GroupBy(s => s.PernaSameGame is { } p ? $"sgm:{p}" : $"sel:{s.SelectionId}"))
+        {
+            var lista = g.ToList();
+            pernas.Add(lista[0].PernaSameGame is null ? (lista[0].Odd, lista[0].ResultadoApurado) : Bloco(b.Id, lista));
+        }
+        return pernas;
+    }
+
+    /// <summary>Bloco same-game como uma perna: (odd com que entra no produto, resultado da perna).</summary>
+    public static (decimal Odd, ResultadoSelecao? Resultado) Bloco(Guid bilhete, IReadOnlyList<BilheteSelecao> bloco)
+    {
+        var p = bloco[0];
+        var odd = p.OddPerna ?? throw new InvalidOperationException($"Bilhete {bilhete}: bloco same-game sem odd.");
+        if (bloco.Any(s => s.Resultado is SettlementResult.Lost or SettlementResult.HalfLost))
+            return (odd, ResultadoSelecao.Perdida);
+        if (bloco.Any(s => s.Resultado is null or SettlementResult.Pending))
+            return (odd, null);
+        if (bloco.All(s => s.Resultado == SettlementResult.Void))
+            return (1m, ResultadoSelecao.Devolvida);
+        if (bloco.All(s => s.Resultado == SettlementResult.Won))
+            return (odd, ResultadoSelecao.Ganha);
+
+        if (p.ModeloPerna is not { } modelo || p.MargemPerna is not { } margem || p.OddBasePerna is not { } oddBase || oddBase <= 0)
+            throw new InvalidOperationException($"Bilhete {bilhete}: bloco same-game sem os parametros do modelo.");
+        var ganhas = bloco.Where(s => s.Resultado is SettlementResult.Won or SettlementResult.HalfWon).ToList();
+        return (CalculoCriarAposta.Reprecificar(bilhete, modelo, margem, odd, oddBase, ganhas), ResultadoSelecao.Ganha);
+    }
 }
 
 /// <summary>
@@ -358,11 +459,21 @@ public static class CalculoCriarAposta
     {
         if (b.ModeloCombinada is not { } modelo || b.MargemCombinada is not { } margem || b.OddBaseCombinada is not { } oddBase || oddBase <= 0)
             throw new InvalidOperationException($"Bilhete {b.Id}: Criar Aposta sem os parametros do modelo.");
+        return Reprecificar(b.Id, modelo, margem, b.OddTotal, oddBase, restantes);
+    }
+
+    /// <summary>
+    /// Odd de um combo same-game so com as pernas restantes: mesmo modelo e margem; o mesmo fator global do aceite
+    /// (oddOfertada / oddBase); teto = a odd ofertada original, piso 1.
+    /// </summary>
+    public static decimal Reprecificar(Guid bilhete, ParametrosModeloGols modelo, decimal margem, decimal oddOfertada, decimal oddBase,
+        IReadOnlyList<BilheteSelecao> restantes)
+    {
         var pernas = restantes.Select(s => AvaliadorMercado.TipoEOpcao(s.FixtureId, s.MarketId, s.SelectionId)).ToList();
         var p = ModeloGols.ProbabilidadeConjunta(ModeloGols.Matriz(modelo), pernas)
-            ?? throw new InvalidOperationException($"Bilhete {b.Id}: perna fora do modelo na re-precificacao.");
+            ?? throw new InvalidOperationException($"Bilhete {bilhete}: perna fora do modelo na re-precificacao.");
         var baseRestante = ModeloGols.OddComMargem(p, margem);
-        var ofertada = Math.Round(baseRestante * (b.OddTotal / oddBase), 2, MidpointRounding.AwayFromZero);
-        return Math.Clamp(ofertada, 1m, b.OddTotal);
+        var ofertada = Math.Round(baseRestante * (oddOfertada / oddBase), 2, MidpointRounding.AwayFromZero);
+        return Math.Clamp(ofertada, 1m, oddOfertada);
     }
 }

@@ -3,7 +3,7 @@ namespace DuplaChance.Api;
 /// <summary>
 /// Origens do frontend liberadas no CORS (secao "Frontend:Origens"). Aceita array no appsettings
 /// (ou Frontend__Origens__0, __1... por env) e tambem uma lista separada por virgula numa env so
-/// (Frontend__Origens=https://a.com,https://b.com), que e o formato pratico numa env do Cloud Run.
+/// (Frontend__Origens=https://a.com,https://b.com), que e o formato pratico numa env do Render.
 /// "*" nunca vale (e descartado). Em Development, sem nada configurado, vale http://localhost:3000;
 /// fora de Development, sem nada configurado, nenhuma origem e liberada.
 /// </summary>

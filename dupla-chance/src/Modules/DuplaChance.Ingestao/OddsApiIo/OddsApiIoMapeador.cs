@@ -6,12 +6,14 @@ using DuplaChance.Shared.Domain;
 namespace DuplaChance.Ingestao.OddsApiIo;
 
 /// <summary>Qual fonte ancorou um mercado (para log e testes).</summary>
-/// <param name="DerivadaDe1x2">Dupla chance derivada das probabilidades justas do 1x2 (fallback sem DC nativa); a ancora e a do 1x2.</param>
+/// <param name="DerivadaDe1x2">Dupla chance / Empate anula derivados das probabilidades justas do 1x2; a ancora e a do 1x2.</param>
+/// <param name="DoModelo">Precificado pelo modelo de gols calibrado no 1x2 justo (+ totais); a ancora e a do 1x2.</param>
+/// <param name="DesvioNativa">Sanity-check da DC: maior |p derivada - p da DC nativa de-vigada| (null sem nativa).</param>
 public sealed record AncoraMercado(MarketId Mercado, string Tipo, NivelReferencia Nivel, IReadOnlyList<string> Casas,
     FamiliaMercado Familia = FamiliaMercado.Resultado3Vias, TierAncora Tier = TierAncora.Sharp, decimal Margem = 0m,
-    bool DerivadaDe1x2 = false)
+    bool DerivadaDe1x2 = false, bool DoModelo = false, decimal? DesvioNativa = null)
 {
-    public string Fonte => $"{ReferenciaSemVig.Rotulo(Nivel)}({string.Join("+", Casas)}){(DerivadaDe1x2 ? " derivada do 1x2" : "")}";
+    public string Fonte => $"{ReferenciaSemVig.Rotulo(Nivel)}({string.Join("+", Casas)}){(DerivadaDe1x2 ? " derivada do 1x2" : "")}{(DoModelo ? " via modelo de gols" : "")}";
 }
 
 /// <summary>Lote mapeado do odds-api.io + a ancora de cada mercado.</summary>
@@ -30,10 +32,16 @@ public sealed record ContextoMapeamento(
 /// sem banco, sem relogio, sem log. Ids na convencao das outras fontes ({jogo}:{tipo}:{opcao}), jogo
 /// "oi-{id}", CompetitionId "odds-api-io:{sport_key do catalogo}" (Esportes.DoJogo decide o esporte).
 ///
-/// Mercados NATIVOS, com UMA excecao: a Dupla chance. Nativa tem prioridade; sem DC nativa valida de nenhuma casa
-/// (Bet365 e Betfair nao precificam DC), ela e DERIVADA das probabilidades JUSTAS do 1x2 (a referencia sem vig
-/// que ancorou o 1x2, nunca a odd ofertada): 1X = p_casa + p_empate, 12 = p_casa + p_fora, X2 = p_empate + p_fora
-/// (base soma-2), precificada com a margem da familia DuplaChance (= a do 1x2) e o tier da ancora do 1x2; min OddMinima.
+/// Dupla chance e Empate anula: SEMPRE DERIVADOS das probabilidades JUSTAS do 1x2 (a referencia sem vig que ancorou o
+/// 1x2, Shin nas casas; nunca a odd ofertada): 1X = p_casa + p_empate, 12 = p_casa + p_fora, X2 = p_empate + p_fora
+/// (base soma-2); Empate anula = p_casa / (p_casa + p_fora). Margem da familia (= a do 1x2) e tier da ancora do 1x2;
+/// min OddMinima. A DC nativa vira sanity-check (AncoraMercado.DesvioNativa) e fallback sem 1x2.
+/// Futebol pre-jogo, com MercadosModelo: mercados de gols derivados do modelo Dixon-Coles calibrado no 1x2 + totais
+/// (placar exato, total do time, sem sofrer gol, par/impar, gols exatos, faixa, margem, quais times marcam, 1o/ultimo
+/// a marcar); Ambas marcam e Total .5 caem para o modelo quando so o varejo cotaria (1x2 sharp). Linhas principais
+/// (LinhasTotaisPreJogo / LinhasHandicapPreJogo); "European Handicap" -> "hcp_europeu_{L}" (varejo Shin, placar);
+/// com LiquidacaoExterna, mercados de tempo ("ML HT", "ML 2H", "Totals HT/2H", "Both Teams To Score HT",
+/// "Half Time / Full Time" -> primeiro_tempo_*, segundo_tempo_*, intervalo_final), liquidados pelo grade.
 /// - futebol: "ML" {home,draw,away} -> "1x2"; "Double Chance" {home=1X, draw=12, away=X2} -> "dupla_chance";
 ///   "Both Teams To Score" {yes,no} -> "ambas_marcam"; "Totals" {hdp,over,under} -> "total_gols_{L}";
 ///   "Spread" {hdp(mandante),home,away} -> "handicap_{L}";
@@ -70,8 +78,23 @@ public static class OddsApiIoMapeador
     public const string MercadoCartoesTotal = "Bookings Totals";
     public const string MercadoCartoesSpread = "Bookings Spread";
     public const string MercadoProps = "Player Props";
+    public const string MercadoHandicapEuropeu = "European Handicap";
+    public const string MercadoMLHT = "ML HT";
+    public const string MercadoML2H = "ML 2H";
+    public const string MercadoTotalsHT = "Totals HT";
+    public const string MercadoTotals2H = "Totals 2H";
+    public const string MercadoBttsHT = "Both Teams To Score HT";
+    public const string MercadoHTFT = "Half Time / Full Time";
+    public const string MercadoPrimeiroMarcar = "First Team To Score";
+    public const string MercadoUltimoMarcar = "Last Team To Score";
     public const decimal LinhaAlvoTotalGols = 2.5m;
     public const int MaxPropsPorJogo = 30;
+
+    /// <summary>
+    /// Casas que nunca entram na referencia mesmo vindo no payload: "Bet365 (no latency)" e a mesma Bet365 por outro
+    /// canal (contaria 2x na mediana).
+    /// </summary>
+    public static bool CasaIgnorada(string casa) => casa.Contains("(no latency)", StringComparison.OrdinalIgnoreCase);
 
     public static FixtureId IdJogo(long eventId) => new($"{PrefixoJogo}{eventId.ToString(CultureInfo.InvariantCulture)}");
 
@@ -132,6 +155,7 @@ public static class OddsApiIoMapeador
     {
         public string CampoLay => "lay" + char.ToUpperInvariant(Campo[0]) + Campo[1..];
         public string CampoDepth => "depth" + char.ToUpperInvariant(Campo[0]) + Campo[1..];
+        public string CampoDepthLay => "depthLay" + char.ToUpperInvariant(Campo[0]) + Campo[1..];
     }
 
     /// <param name="aoVivo">
@@ -159,7 +183,7 @@ public static class OddsApiIoMapeador
             var r = new List<(string, OiMercado)>();
             foreach (var (casa, lista) in e.Bookmakers ?? new())
             {
-                if (ctx.CasasInvalidas.Contains(casa)) continue;
+                if (ctx.CasasInvalidas.Contains(casa) || CasaIgnorada(casa)) continue;
                 var mk = lista?.FirstOrDefault(x => string.Equals(x.Name?.Trim(), nome, StringComparison.OrdinalIgnoreCase));
                 if (mk?.Odds is not { Count: > 0 } || !Recente(mk.UpdatedAt, ctx, aoVivo)) continue;
                 r.Add((casa, ComLinhaDoJogoInteiro(mk, porGols ? placar : null)));
@@ -168,16 +192,21 @@ public static class OddsApiIoMapeador
         }
 
         // Referencia sem vig do mercado (null = sem cotacao valida: o mercado fica de fora).
-        Referencia? Adicionar(string tipo, string nome, Opcao[] opcoes, IEnumerable<(string Casa, OiMercado Mk, OiLinha Linha)> linhas, decimal alvo = 1m)
+        Referencia? Referenciar(Opcao[] opcoes, IEnumerable<(string Casa, OiMercado Mk, OiLinha Linha)> linhas, decimal alvo = 1m)
         {
             var cotacoes = linhas.Select(x => Cotacao(x.Casa, x.Mk, x.Linha, opcoes)).Where(c => c is not null).Cast<CotacaoCasa>().ToList();
-            if (ReferenciaSemVig.Escolher(cotacoes, o.Referencia, ctx.Niveis, alvo) is not { } r) return null;
+            return ReferenciaSemVig.Escolher(cotacoes, o.Referencia, ctx.Niveis, alvo, ctx.Precificador.Metodo);
+        }
+
+        Referencia? Adicionar(string tipo, string nome, Opcao[] opcoes, IEnumerable<(string Casa, OiMercado Mk, OiLinha Linha)> linhas, decimal alvo = 1m)
+        {
+            if (Referenciar(opcoes, linhas, alvo) is not { } r) return null;
             Publicar(tipo, nome, opcoes, r);
             return r;
         }
 
         // Mercado + selecoes + precos (prob. justa -> precificador) + ancora.
-        void Publicar(string tipo, string nome, Opcao[] opcoes, Referencia r, bool derivada = false)
+        void Publicar(string tipo, string nome, Opcao[] opcoes, Referencia r, bool derivada = false, bool doModelo = false, decimal? desvio = null)
         {
             var mercadoId = new MarketId($"{jogo.Id.Value}:{tipo}");
             var asOf = r.AtualizadoEm ?? ctx.Agora;
@@ -187,16 +216,26 @@ public static class OddsApiIoMapeador
             {
                 var selecaoId = new SelectionId($"{mercadoId.Value}:{opcoes[i].Id}");
                 selecoes.Add(new Selection(selecaoId, mercadoId, opcoes[i].Rotulo));
+                // Prob. justa junto do preco: o Criar aposta calibra o modelo nela (o preco ja tem margem com inclinacao).
                 precos.Add(new Price(selecaoId, ctx.Precificador.Ofertar(r.Probabilidades[i], familia, r.Tier),
-                    PriceState.Open, asOf.ToUnixTimeSeconds(), asOf));
+                    PriceState.Open, asOf.ToUnixTimeSeconds(), asOf, Math.Round(r.Probabilidades[i], 6)));
             }
-            ancoras.Add(new AncoraMercado(mercadoId, tipo, r.Nivel, r.Casas, familia, r.Tier, ctx.Precificador.Margem(familia, r.Tier), derivada));
+            ancoras.Add(new AncoraMercado(mercadoId, tipo, r.Nivel, r.Casas, familia, r.Tier, ctx.Precificador.Margem(familia, r.Tier),
+                derivada, doModelo, desvio));
         }
 
         // Moneyline / 1 linha so (sem hdp): a 1a linha do mercado de cada casa.
         IEnumerable<(string, OiMercado, OiLinha)> Primeira(string nome)
             => DasCasas(nome).Select(x => (x.Casa, x.Mercado, x.Mercado.Odds![0]));
 
+        var futebolPreJogo = !semEmpate && !aoVivo && esporte == Esportes.Futebol;
+        var (tipoTotal, nomeTotal, unidade) = tenis ? ("total_games", "Total de games", " games")
+            : semEmpate ? ("total_pontos", "Total de pontos", "") : ("total_gols", "Total de gols", "");
+        var opTotal = (string l) => new Opcao[] { new("mais", $"Mais de {l}{unidade}", "over"), new("menos", $"Menos de {l}{unidade}", "under") };
+        var totais = TodasAsLinhas(DasCasas(tenis ? MercadoTotalGames : MercadoTotals), opTotal("x"), ctx);
+
+        Referencia? r1x2 = null;
+        ParametrosModeloGols? modelo = null;
         if (semEmpate)
         {
             // Linha com draw num esporte sem empate: nao da para saber o que a casa paga no empate -> invalida.
@@ -206,41 +245,154 @@ public static class OddsApiIoMapeador
         }
         else
         {
-            var r1x2 = Adicionar("1x2", "Resultado final",
+            r1x2 = Adicionar("1x2", "Resultado final",
                 [new("casa", m, "home"), new("empate", "Empate", "draw"), new("fora", v, "away")], Primeira(MercadoML));
-            // Nativa: home=1X, draw=12, away=X2 (doc do order book/Retabet); aceita tambem chaves "1X/12/X2".
+
+            // Dupla chance e Empate anula: SEMPRE da distribuicao justa do 1x2 (ja de-vigada; Shin nas casas). A DC nativa
+            // (home=1X, draw=12, away=X2; ou chaves "1X/12/X2") fica so como sanity-check (desvio na ancora/log); sem
+            // 1x2, a nativa e o fallback.
             Opcao[] opDc = [new("1x", $"{m} ou empate", "home", "1X"), new("12", $"{m} ou {v}", "draw", "12"), new("x2", $"Empate ou {v}", "away", "X2")];
-            if (Adicionar("dupla_chance", "Dupla chance", opDc, Primeira(MercadoDuplaChance), alvo: 2m) is null && r1x2 is not null)
-                Publicar("dupla_chance", "Dupla chance", opDc, DuplaChanceDe1x2(r1x2), derivada: true);
-            Adicionar("ambas_marcam", "Ambas marcam",
-                [new("sim", "Sim", "yes"), new("nao", "Não", "no")], Primeira(MercadoAmbasMarcam));
+            var nativa = Referenciar(opDc, Primeira(MercadoDuplaChance), alvo: 2m);
+            if (r1x2 is not null)
+            {
+                var dc = DuplaChanceDe1x2(r1x2);
+                decimal? desvio = nativa is null ? null
+                    : Enumerable.Range(0, 3).Max(i => Math.Abs(dc.Probabilidades[i] - nativa.Probabilidades[i]));
+                Publicar("dupla_chance", "Dupla chance", opDc, dc, derivada: true, desvio: desvio);
+                Publicar("empate_anula", "Empate anula", [new("casa", m, "home"), new("fora", v, "away")], EmpateAnulaDe1x2(r1x2), derivada: true);
+            }
+            else if (nativa is not null)
+                Publicar("dupla_chance", "Dupla chance", opDc, nativa);
+
+            // Modelo de gols (pre-jogo): calibrado no 1x2 justo + linhas .5 de total (as de referencia sharp, se houver).
+            if (futebolPreJogo && o.MercadosModelo && r1x2 is not null)
+                modelo = ModeloDoJogo(jogo.Id, r1x2, totais);
+
+            // Ambas marcam: exchange liquido/mediana direto; caindo para o varejo com 1x2 sharp, vai para o modelo.
+            Opcao[] opBtts = [new("sim", "Sim", "yes"), new("nao", "Não", "no")];
+            var btts = Referenciar(opBtts, Primeira(MercadoAmbasMarcam));
+            if (modelo is not null && r1x2!.Tier == TierAncora.Sharp && (btts is null || btts.Nivel == NivelReferencia.Unica))
+                Publicar("ambas_marcam", "Ambas marcam", opBtts, DoModelo(r1x2, modelo, "ambas_marcam", opBtts), doModelo: true);
+            else if (btts is not null)
+                Publicar("ambas_marcam", "Ambas marcam", opBtts, btts);
         }
 
-        // Totais por linha (hdp): as N linhas com referencia mais proximas do alvo (gols 2.5) ou da principal.
-        var (tipoTotal, nomeTotal, unidade) = tenis ? ("total_games", "Total de games", " games")
-            : semEmpate ? ("total_pontos", "Total de pontos", "") : ("total_gols", "Total de gols", "");
-        var opTotal = (string l) => new Opcao[] { new("mais", $"Mais de {l}{unidade}", "over"), new("menos", $"Menos de {l}{unidade}", "under") };
-        foreach (var (linha, grupo) in Linhas(DasCasas(tenis ? MercadoTotalGames : MercadoTotals), opTotal("x"), ctx, n,
-                     semEmpate ? null : LinhaAlvoTotalGols))
+        // Totais por linha (hdp). Futebol pre-jogo: as linhas principais (LinhasTotaisPreJogo); senao as N com
+        // referencia mais proximas do alvo (gols 2.5) ou da principal.
+        var principaisTotais = futebolPreJogo ? OddsApiIoOpcoes.ListaDeLinhas(o.LinhasTotaisPreJogo) : [];
+        foreach (var (linha, r) in principaisTotais.Count > 0
+                     ? totais.Where(t => principaisTotais.Contains(t.Linha)).ToList()
+                     : MaisProximas(totais, n, semEmpate ? null : LinhaAlvoTotalGols))
         {
             var l = Linha(linha);
-            Adicionar($"{tipoTotal}_{l}", $"{nomeTotal} {l}", opTotal(l), grupo);
+            var meia = EMeia(linha);
+            if (modelo is not null && meia && r1x2!.Tier == TierAncora.Sharp && r.Nivel == NivelReferencia.Unica)
+                Publicar($"{tipoTotal}_{l}", $"{nomeTotal} {l}", opTotal(l), DoModelo(r1x2, modelo, $"{tipoTotal}_{l}", opTotal(l)), doModelo: true);
+            else
+                Publicar($"{tipoTotal}_{l}", $"{nomeTotal} {l}", opTotal(l), r);
         }
 
-        // Handicap: hdp e a linha do MANDANTE (doc: "Handicaps are stated for the home side").
+        // Handicap: hdp e a linha do MANDANTE (doc: "Handicaps are stated for the home side"). Futebol pre-jogo: as
+        // linhas principais (LinhasHandicapPreJogo, sem quarto); senao as N mais equilibradas.
         var opHcp = (string lm, string lv) => tenis
             ? new Opcao[] { new("casa", $"{m} {lm} games", "home"), new("fora", $"{v} {lv} games", "away") }
             : new Opcao[] { new("casa", $"{m} {lm}", "home"), new("fora", $"{v} {lv}", "away") };
-        foreach (var (linha, grupo) in Linhas(DasCasas(tenis ? MercadoSpreadGames : MercadoSpread), opHcp("x", "x"), ctx, n, null))
+        var handicaps = TodasAsLinhas(DasCasas(tenis ? MercadoSpreadGames : MercadoSpread), opHcp("x", "x"), ctx);
+        var principaisHcp = futebolPreJogo ? OddsApiIoOpcoes.ListaDeLinhas(o.LinhasHandicapPreJogo) : [];
+        foreach (var (linha, r) in principaisHcp.Count > 0
+                     ? handicaps.Where(h => principaisHcp.Contains(h.Linha)).ToList()
+                     : MaisProximas(handicaps, n, null))
         {
             string lm = LinhaComSinal(linha), lv = LinhaComSinal(-linha);
             if (tenis)
-                Adicionar($"handicap_games_{lm}", $"Handicap de games ({m} {lm})", opHcp(lm, lv), grupo);
+                Publicar($"handicap_games_{lm}", $"Handicap de games ({m} {lm})", opHcp(lm, lv), r);
             else
-                Adicionar($"handicap_{lm}", $"Handicap ({m} {lm})", opHcp(lm, lv), grupo);
+                Publicar($"handicap_{lm}", $"Handicap ({m} {lm})", opHcp(lm, lv), r);
+        }
+
+        if (futebolPreJogo)
+        {
+            // Handicap europeu (3 vias, linha inteira do mandante): varejo Shin pela hierarquia; liquidado pelo placar.
+            foreach (var (linha, grupo) in DasCasas(MercadoHandicapEuropeu)
+                         .SelectMany(c => c.Mercado.Odds!.Where(x => x.LinhaHdp() is { } h && h == decimal.Truncate(h) && h != 0)
+                             .Select(x => (c.Casa, Mk: c.Mercado, Linha: x)))
+                         .GroupBy(x => x.Linha.LinhaHdp()!.Value).OrderBy(g => g.Key)
+                         .Select(g => (g.Key, g.GroupBy(x => x.Casa).Select(cg => cg.First()).ToList())))
+            {
+                var lm = LinhaInteira(linha);
+                Adicionar($"hcp_europeu_{lm}", $"Handicap europeu ({m} {lm})",
+                    [new("casa", $"{m} ({lm})", "home"), new("empate", $"Empate ({lm})", "draw"), new("fora", $"{v} ({LinhaInteira(-linha)})", "away")], grupo);
+            }
+
+            if (modelo is not null) PublicarModelo(r1x2!, modelo);
+        }
+
+        // Mercados do modelo de gols (pre-jogo, futebol): probabilidade = P(ganha)/(1 - P(devolve)) somando a matriz de
+        // placares; mesma funcao (ModeloGols.DesfechoMercado) liquida pelo placar final. Ancora/tier = os do 1x2.
+        void PublicarModelo(Referencia r, ParametrosModeloGols p)
+        {
+            void Pub(string tipo, string nome, Opcao[] ops) => Publicar(tipo, nome, ops, DoModelo(r, p, tipo, ops), doModelo: true);
+            Opcao[] SimNao() => [new("sim", "Sim", ""), new("nao", "Não", "")];
+
+            var placares = new List<Opcao>();
+            for (var c = 0; c <= ModeloGols.MaxPlacarGrade; c++)
+                for (var f = 0; f <= ModeloGols.MaxPlacarGrade; f++)
+                    placares.Add(new($"{c}-{f}", $"{m} {c} x {f} {v}", ""));
+            placares.Add(new(ModeloGols.OpcaoPlacarOutro, "Outro placar", ""));
+            Pub("placar_exato", "Placar exato", [.. placares]);
+
+            foreach (var linha in OddsApiIoOpcoes.ListaDeLinhas(o.LinhasTotalTime).Where(x => x > 0 && x * 2 == decimal.Truncate(x * 2)).Order())
+            {
+                var l = Linha(linha);
+                Pub($"total_casa_{l}", $"Total de gols {m} {l}", [new("mais", $"Mais de {l}", ""), new("menos", $"Menos de {l}", "")]);
+                Pub($"total_fora_{l}", $"Total de gols {v} {l}", [new("mais", $"Mais de {l}", ""), new("menos", $"Menos de {l}", "")]);
+            }
+            Pub("sem_sofrer_casa", $"{m} sem sofrer gol", SimNao());
+            Pub("sem_sofrer_fora", $"{v} sem sofrer gol", SimNao());
+            Pub("times_marcam", "Quais times marcam",
+                [new("ambos", "Ambos", ""), new("so_casa", $"Só {m}", ""), new("so_fora", $"Só {v}", ""), new("nenhum", "Nenhum", "")]);
+            Pub("par_impar", "Total de gols par ou ímpar", [new("par", "Par", ""), new("impar", "Ímpar", "")]);
+            Pub("gols_exatos", "Número exato de gols", [.. ModeloGols.OpcoesGolsExatos.Select(g => new Opcao(g,
+                g == "6+" ? "6 ou mais" : g == "1" ? "1 gol" : $"{g} gols", ""))]);
+            Pub("faixa_gols", "Faixa de gols", [new("0-1", "0 ou 1 gol", ""), new("2-3", "2 ou 3 gols", ""), new("4+", "4 ou mais", "")]);
+            Pub("margem_vitoria", "Margem de vitória", [.. ModeloGols.OpcoesMargemVitoria.Select(op => new Opcao(op, op switch
+            {
+                "empate" => "Empate",
+                _ => $"{(op.StartsWith("casa", StringComparison.Ordinal) ? m : v)} por {op[(op.IndexOf('-') + 1)..]}",
+            }, ""))]);
+
+            // 1o/ultimo a marcar: o placar so decide 0-0 ou um time so marcando; o resto vai ao /settlements/grade.
+            if (o.LiquidacaoExterna)
+            {
+                var (pc, pn, pf) = ModeloGols.PrimeiroAMarcar(ModeloGols.Matriz(p), p);
+                var ref3 = r with { Probabilidades = [(decimal)pc, (decimal)pn, (decimal)pf] };
+                Opcao[] op3 = [new("casa", m, ""), new("nenhum", "Nenhum gol", ""), new("fora", v, "")];
+                Publicar("primeiro_marcar", "Primeiro time a marcar", op3, ref3, doModelo: true);
+                Publicar("ultimo_marcar", "Último time a marcar", op3, ref3, doModelo: true);
+            }
         }
 
         if (!o.LiquidacaoExterna) return;
+
+        // Mercados de tempo (futebol pre-jogo): hierarquia (Betfair liquido = sharp; senao Bet365 varejo com Shin);
+        // liquidados pelo /settlements/grade (o placar final nao diz o do intervalo).
+        if (futebolPreJogo)
+        {
+            Opcao[] op1x2 = [new("casa", m, "home"), new("empate", "Empate", "draw"), new("fora", v, "away")];
+            Adicionar("primeiro_tempo_1x2", "Resultado do 1º tempo", op1x2, Primeira(MercadoMLHT));
+            Adicionar("segundo_tempo_1x2", "Resultado do 2º tempo", op1x2, Primeira(MercadoML2H));
+            Adicionar("primeiro_tempo_ambas_marcam", "Ambas marcam no 1º tempo", [new("sim", "Sim", "yes"), new("nao", "Não", "no")], Primeira(MercadoBttsHT));
+            foreach (var (prefixo, nome, mk) in new[] { ("primeiro_tempo_total", "Total de gols do 1º tempo", MercadoTotalsHT), ("segundo_tempo_total", "Total de gols do 2º tempo", MercadoTotals2H) })
+                foreach (var (linha, r) in TodasAsLinhas(DasCasas(mk), opTotal("x"), ctx).Where(t => EMeia(t.Linha)))
+                {
+                    var l = Linha(linha);
+                    Publicar($"{prefixo}_{l}", $"{nome} {l}", opTotal(l), r);
+                }
+            // Intervalo/final: 9 linhas rotuladas ("Home / Draw" ...), uma por resultado -> um mercado de 9 selecoes.
+            var htft = IntervaloFinal(DasCasas(MercadoHTFT), m, v);
+            if (htft.Opcoes.Length == 9 && htft.Linhas.Count > 0)
+                Adicionar("intervalo_final", "Intervalo / final", htft.Opcoes, htft.Linhas);
+        }
 
         // Escanteios e cartoes (futebol): preco justo pela mesma hierarquia (Bet365 sozinha = varejo) e margem
         // da familia exotica (9%). Liquidados pelo /settlements/grade.
@@ -253,16 +405,16 @@ public static class OddsApiIoMapeador
                      })
             {
                 var opT = (string l) => new Opcao[] { new("mais", $"Mais de {l}{sufixo}", "over"), new("menos", $"Menos de {l}{sufixo}", "under") };
-                foreach (var (linha, grupo) in Linhas(DasCasas(mTotal, porGols: false), opT("x"), ctx, n, null))
+                foreach (var (linha, r) in MaisProximas(TodasAsLinhas(DasCasas(mTotal, porGols: false), opT("x"), ctx), n, null))
                 {
                     var l = Linha(linha);
-                    Adicionar($"{prefixo}_total_{l}", $"Total de {nomeBase} {l}", opT(l), grupo);
+                    Publicar($"{prefixo}_total_{l}", $"Total de {nomeBase} {l}", opT(l), r);
                 }
                 var opH = (string lm, string lv) => new Opcao[] { new("casa", $"{m} {lm}", "home"), new("fora", $"{v} {lv}", "away") };
-                foreach (var (linha, grupo) in Linhas(DasCasas(mSpread, porGols: false), opH("x", "x"), ctx, n, null))
+                foreach (var (linha, r) in MaisProximas(TodasAsLinhas(DasCasas(mSpread, porGols: false), opH("x", "x"), ctx), n, null))
                 {
                     string lm = LinhaComSinal(linha), lv = LinhaComSinal(-linha);
-                    Adicionar($"{prefixo}_handicap_{lm}", $"Handicap de {nomeBase} ({m} {lm})", opH(lm, lv), grupo);
+                    Publicar($"{prefixo}_handicap_{lm}", $"Handicap de {nomeBase} ({m} {lm})", opH(lm, lv), r);
                 }
             }
         }
@@ -310,31 +462,97 @@ public static class OddsApiIoMapeador
         return sb.ToString().Trim('-');
     }
 
-    /// <summary>
-    /// Agrupa as linhas (hdp) de todas as casas; fica com as `n` que tem referencia: as mais proximas do
-    /// alvo ou, sem alvo, da mais equilibrada (probabilidade sem vig mais perto de 50%). Ordem crescente.
-    /// </summary>
-    private static IEnumerable<(decimal Linha, List<(string Casa, OiMercado Mk, OiLinha Linha)> Grupo)> Linhas(
-        List<(string Casa, OiMercado Mercado)> casas, Opcao[] opcoes, ContextoMapeamento ctx, int n, decimal? alvo)
-    {
-        var grupos = casas
+    /// <summary>Todas as linhas (hdp) de todas as casas que tem referencia sem vig, em ordem crescente.</summary>
+    private static List<(decimal Linha, Referencia Ref)> TodasAsLinhas(
+        List<(string Casa, OiMercado Mercado)> casas, Opcao[] opcoes, ContextoMapeamento ctx)
+        => casas
             .SelectMany(c => c.Mercado.Odds!.Where(l => l.LinhaHdp() is not null).Select(l => (c.Casa, Mk: c.Mercado, Linha: l)))
             .GroupBy(x => x.Linha.LinhaHdp()!.Value)
-            .Select(g => (Linha: g.Key, Grupo: g.GroupBy(x => x.Casa).Select(cg => cg.First()).ToList()))
-            .Select(g => (g.Linha, g.Grupo, Ref: ReferenciaSemVig.Escolher(
-                g.Grupo.Select(x => Cotacao(x.Casa, x.Mk, x.Linha, opcoes)).Where(c => c is not null).Cast<CotacaoCasa>().ToList(),
-                ctx.Opcoes.Referencia, ctx.Niveis)))
+            .Select(g => (Linha: g.Key, Ref: ReferenciaSemVig.Escolher(
+                g.GroupBy(x => x.Casa).Select(cg => cg.First())
+                    .Select(x => Cotacao(x.Casa, x.Mk, x.Linha, opcoes)).Where(c => c is not null).Cast<CotacaoCasa>().ToList(),
+                ctx.Opcoes.Referencia, ctx.Niveis, metodo: ctx.Precificador.Metodo)))
             .Where(g => g.Ref is not null)
-            .ToList();
-        if (grupos.Count == 0) return [];
-        var centro = alvo ?? grupos.OrderBy(g => Math.Abs(g.Ref!.Probabilidades[0] - 0.5m)).ThenBy(g => Math.Abs(g.Linha)).First().Linha;
-        return grupos
-            .OrderBy(g => Math.Abs(g.Linha - centro)).ThenBy(g => g.Linha)
-            .Take(n)
+            .Select(g => (g.Linha, g.Ref!))
             .OrderBy(g => g.Linha)
-            .Select(g => (g.Linha, g.Grupo))
             .ToList();
+
+    /// <summary>As `n` linhas mais proximas do alvo ou, sem alvo, da mais equilibrada (prob. sem vig mais perto de 50%).</summary>
+    private static List<(decimal Linha, Referencia Ref)> MaisProximas(List<(decimal Linha, Referencia Ref)> linhas, int n, decimal? alvo)
+    {
+        if (linhas.Count == 0) return [];
+        var centro = alvo ?? linhas.OrderBy(g => Math.Abs(g.Ref.Probabilidades[0] - 0.5m)).ThenBy(g => Math.Abs(g.Linha)).First().Linha;
+        return linhas.OrderBy(g => Math.Abs(g.Linha - centro)).ThenBy(g => g.Linha).Take(n).OrderBy(g => g.Linha).ToList();
     }
+
+    /// <summary>Empate anula do 1x2 justo: casa = p_casa / (p_casa + p_fora), fora = p_fora / (p_casa + p_fora).</summary>
+    public static Referencia EmpateAnulaDe1x2(Referencia r1x2)
+    {
+        var p = r1x2.Probabilidades;
+        var semEmpate = p[0] + p[2];
+        return r1x2 with { Probabilidades = semEmpate <= 0m ? [0.5m, 0.5m] : [p[0] / semEmpate, p[2] / semEmpate] };
+    }
+
+    /// <summary>Referencia com as probabilidades do modelo (ancora/tier/hora do 1x2).</summary>
+    private static Referencia DoModelo(Referencia r1x2, ParametrosModeloGols p, string tipo, Opcao[] opcoes)
+    {
+        var matriz = ModeloGols.Matriz(p);
+        return r1x2 with
+        {
+            Probabilidades = opcoes.Select(op => Math.Round((decimal)(ModeloGols.ProbabilidadeMercado(matriz, tipo, op.Id) ?? 0), 9)).ToList(),
+        };
+    }
+
+    // Cache da calibracao (Nelder-Mead e caro): mesma entrada (jogo + probs justas) = mesmo modelo.
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, ParametrosModeloGols> Calibrados = new();
+
+    /// <summary>
+    /// Modelo do jogo calibrado no 1x2 justo + linhas .5 de total de gols (peso 1 na 2.5, 0.5 nas outras). Usa as linhas
+    /// de referencia sharp (exchange/mediana) se houver alguma; senao as de varejo. Sem linha .5: null.
+    /// </summary>
+    public static ParametrosModeloGols? ModeloDoJogo(FixtureId jogo, Referencia r1x2, IReadOnlyList<(decimal Linha, Referencia Ref)> totais)
+    {
+        var meias = totais.Where(t => EMeia(t.Linha)).ToList();
+        if (meias.Any(t => t.Ref.Nivel != NivelReferencia.Unica)) meias = meias.Where(t => t.Ref.Nivel != NivelReferencia.Unica).ToList();
+        if (meias.Count == 0) return null;
+        var linhas = meias.Select(t => new CalibracaoModeloGols.LinhaTotal((double)t.Linha, (double)t.Ref.Probabilidades[0], t.Linha == 2.5m ? 1.0 : 0.5)).ToList();
+        var p = r1x2.Probabilidades;
+        var chave = $"{jogo.Value}|{string.Join("|", p.Select(x => Math.Round(x, 6)))}|{string.Join("|", linhas.Select(l => $"{l.Linha}:{Math.Round(l.PMais, 6)}"))}";
+        if (Calibrados.Count > 20000) Calibrados.Clear();
+        return Calibrados.GetOrAdd(chave, _ => CalibracaoModeloGols.Calibrar((double)p[0], (double)p[1], (double)p[2], linhas));
+    }
+
+    /// <summary>
+    /// Intervalo/final: cada casa serve 9 linhas {label: "Home / Draw", odds}. Vira UM mercado de 9 opcoes (id
+    /// "casa-empate" = casa no intervalo, empate no final), cada casa como uma "linha" com os 9 campos.
+    /// </summary>
+    private static (Opcao[] Opcoes, List<(string Casa, OiMercado Mk, OiLinha Linha)> Linhas) IntervaloFinal(
+        List<(string Casa, OiMercado Mercado)> casas, string m, string v)
+    {
+        string[] lados = ["casa", "empate", "fora"];
+        string[] ingles = ["home", "draw", "away"];
+        var nomes = new Dictionary<string, string> { ["casa"] = m, ["empate"] = "Empate", ["fora"] = v };
+        var opcoes = (from a in Enumerable.Range(0, 3) from b in Enumerable.Range(0, 3)
+                      select new Opcao($"{lados[a]}-{lados[b]}", $"{nomes[lados[a]]} / {nomes[lados[b]]}", $"{ingles[a]}/{ingles[b]}")).ToArray();
+        var linhas = new List<(string, OiMercado, OiLinha)>();
+        foreach (var (casa, mk) in casas)
+        {
+            var campos = new Dictionary<string, System.Text.Json.JsonElement>(StringComparer.OrdinalIgnoreCase);
+            foreach (var l in mk.Odds!)
+            {
+                var label = l.Texto("label")?.Replace(" ", "", StringComparison.Ordinal).ToLowerInvariant();
+                if (label is null || l.Numero("odds") is not { } odd) continue;
+                campos[label] = System.Text.Json.JsonSerializer.SerializeToElement(odd);
+            }
+            linhas.Add((casa, mk, new OiLinha { Campos = campos }));
+        }
+        return (opcoes, linhas);
+    }
+
+    /// <summary>Linha .5 (sem push nem quarto).</summary>
+    private static bool EMeia(decimal linha) => linha * 2 == decimal.Truncate(linha * 2) && linha != decimal.Truncate(linha);
+
+    private static string LinhaInteira(decimal linha) => linha > 0 ? $"+{linha:0}" : linha.ToString("0", CultureInfo.InvariantCulture);
 
     /// <summary>Cotacao de uma casa numa linha; null se faltar odd valida em alguma selecao.</summary>
     private static CotacaoCasa? Cotacao(string casa, OiMercado mk, OiLinha linha, Opcao[] opcoes)
@@ -342,7 +560,8 @@ public static class OddsApiIoMapeador
         var odds = new decimal[opcoes.Length];
         var lay = new decimal[opcoes.Length];
         var prof = new decimal[opcoes.Length];
-        bool temLay = true, temProf = true;
+        var profLay = new decimal[opcoes.Length];
+        bool temLay = true, temProf = true, temProfLay = true;
         for (var i = 0; i < opcoes.Length; i++)
         {
             var op = opcoes[i];
@@ -351,8 +570,10 @@ public static class OddsApiIoMapeador
             odds[i] = odd.Value;
             if (linha.Numero(op.CampoLay) is { } l) lay[i] = l; else temLay = false;
             if (linha.Numero(op.CampoDepth) is { } d) prof[i] = d; else temProf = false;
+            if (linha.Numero(op.CampoDepthLay) is { } dl) profLay[i] = dl; else temProfLay = false;
         }
-        return new CotacaoCasa(casa, odds, temLay ? lay : null, temProf ? prof : null, mk.UpdatedAt);
+        return new CotacaoCasa(casa, odds, temLay ? lay : null, temProf ? prof : null, mk.UpdatedAt,
+            temProfLay ? profLay : null, linha.Casado());
     }
 
     /// <summary>updatedAt presente e nao mais velho que MaxIdadeOddMinutos (ao vivo: MaxIdadeOddAoVivoSegundos).</summary>

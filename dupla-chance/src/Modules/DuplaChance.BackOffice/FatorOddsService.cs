@@ -11,7 +11,7 @@ namespace DuplaChance.BackOffice;
 /// Fator vigente em memoria (singleton): e o <see cref="IAjusteOddsPort"/> que a Ingestao usa a cada
 /// preco, entao nao pode ir ao banco por selecao. Carrega do banco na primeira leitura (falhou: a
 /// proxima tenta de novo) e e atualizado por <see cref="FatorOddsService"/> logo depois de gravar.
-/// Instancia unica (Cloud Run, min=max=1): com varias instancias, cada uma so veria a mudanca feita nela mesma.
+/// Instancia unica (Render, 1 instancia): com varias instancias, cada uma so veria a mudanca feita nela mesma.
 /// </summary>
 public sealed class FatorOddsVigente : IAjusteOddsPort
 {

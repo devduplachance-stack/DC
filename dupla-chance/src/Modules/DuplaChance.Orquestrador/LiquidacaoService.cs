@@ -59,6 +59,7 @@ public sealed class LiquidacaoService
     private readonly BarramentoBilhetes? _barramento;
     private readonly AvaliadorMercado _avaliador;
     private readonly ILiquidacaoExternaPort? _externa;
+    private readonly IFechamentoPort? _fechamento;
 
     /// <param name="auditoria">Trilha de auditoria. Sem ela (testes de regra), nada e auditado.</param>
     /// <param name="barramento">Push "bilhete liquidado" para o navegador do cliente. Sem ele, nada e publicado.</param>
@@ -66,8 +67,9 @@ public sealed class LiquidacaoService
         OrquestradorDbContext db, IWalletService carteira,
         IRegistroAuditoria? auditoria = null, ILogger<LiquidacaoService>? log = null,
         TravaLiquidacao? trava = null, BarramentoBilhetes? barramento = null, AvaliadorMercado? avaliador = null,
-        ILiquidacaoExternaPort? externa = null)
+        ILiquidacaoExternaPort? externa = null, IFechamentoPort? fechamento = null)
     {
+        _fechamento = fechamento;
         _db = db;
         _carteira = carteira;
         _auditoria = auditoria;
@@ -226,12 +228,20 @@ public sealed class LiquidacaoService
                 .OrderBy(b => b.CriadoEm)
                 .ToList();
 
+            // CLV: fechamento persistido (fechamento_clv) primeiro; o PriceBook em memoria so como fallback.
+            var fechamentos = bilhetes.Count == 0 ? new Dictionary<string, decimal>()
+                : _db.FechamentosClv.Where(f => f.FixtureId == jogo).ToDictionary(f => f.SelectionId, f => f.ProbJusta);
+
             var apuradas = 0;
             var liquidados = new List<LiquidacaoResultado>();
             foreach (var bilhete in bilhetes)
             {
                 foreach (var s in bilhete.Selecoes.Where(s => s.FixtureId == jogo && s.Resultado is null && !s.AguardandoManual))
                 {
+                    // CLV: prob. justa de fechamento (ultimo preco pre-jogo) gravada na liquidacao.
+                    if (s.PernaSameGame is null)
+                        s.RegistrarFechamento(fechamentos.TryGetValue(s.SelectionId, out var fp)
+                            ? fp : _fechamento?.ProbabilidadeJustaDeFechamento(new SelectionId(s.SelectionId)));
                     if (AvaliarSelecao(s, fim, placar, jogoAnulado, anulados) is { } resultado)
                     {
                         if (s.Apurar(resultado, placar))
@@ -429,6 +439,9 @@ public sealed class LiquidacaoService
             var (st, valor, _) = CalculoCriarAposta.Calcular(bilhete);
             return (st, valor);
         }
+        // Bilhete de pernas com bloco same-game: cada bloco resolve como unidade; depois o produto das pernas.
+        if (CalculoPernas.TemBlocoSameGame(bilhete))
+            return CalculoPernas.Calcular(bilhete);
         return CalculoRetorno.Calcular(bilhete.Valor, bilhete.Selecoes.Select(s => (s.Odd, s.ResultadoApurado)).ToList());
     }
 

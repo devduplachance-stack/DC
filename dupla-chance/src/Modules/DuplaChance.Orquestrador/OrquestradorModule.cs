@@ -35,6 +35,7 @@ public sealed class OrquestradorModule : IModule
         services.TryAddSingleton<IEsperaAceiteAoVivo, EsperaAceiteAoVivo>();
         services.AddScoped<IBetAcceptanceService, BetAcceptanceService>();
         services.AddScoped<LiquidacaoService>();
+        services.AddScoped<RelatorioPrecificacao>();
         // Liquidacao automatica: fim de jogo (IFonteResultado, da Ingestao) -> LiquidarJogo, um de cada vez.
         // Mercados novos (ex.: tenis) entram registrando outro IAvaliadorMercado.
         services.Configure<LiquidacaoOpcoes>(config.GetSection(LiquidacaoOpcoes.Secao));
@@ -44,6 +45,8 @@ public sealed class OrquestradorModule : IModule
         services.AddHostedService<LiquidacaoAutomatica>();
         // Cauda longa (escanteios/cartoes/props) por um provedor externo: so age se a Ingestao registrar a porta.
         services.AddHostedService<LiquidacaoExterna>();
+        // CLV duravel: grava o fechamento (ultimo preco pre-jogo) no banco quando o jogo comeca.
+        services.AddHostedService<CapturaFechamentoClv>();
         services.AddScoped<IBilheteConsulta, BilheteConsulta>();
     }
 
@@ -68,7 +71,7 @@ public sealed class OrquestradorModule : IModule
                 tipo,
                 req.Selecoes.Select(s => new BetSelectionInput(
                     new FixtureId(s.Evento), new MarketId(s.Mercado), new SelectionId(s.Selecao),
-                    s.Odd, s.Versao)).ToList(),
+                    s.Odd, s.Versao, string.IsNullOrWhiteSpace(s.Bloco) ? null : s.Bloco, s.OddBloco)).ToList(),
                 new Money(req.Valor),
                 req.RequestId ?? "",
                 req.OddCombinada);
@@ -130,7 +133,7 @@ public sealed class OrquestradorModule : IModule
                 b.Selecoes.Select(s => new BilheteSelecaoResposta(
                     s.SelectionId, s.MarketId, s.FixtureId, s.Odd, s.Resultado?.ToString(), s.PlacarCasa, s.PlacarFora,
                     s.Mandante, s.Visitante, s.Competicao, s.NomeMercado, s.RotuloSelecao, s.Linha, s.AguardandoManual,
-                    s.Resultado is null ? null : encerramentos.GetValueOrDefault(s.FixtureId))).ToList(),
+                    s.Resultado is null ? null : encerramentos.GetValueOrDefault(s.FixtureId), s.PernaSameGame, s.OddPerna)).ToList(),
                 b.ValorPago))
                 .ToList());
         })
@@ -149,6 +152,15 @@ public sealed class OrquestradorModule : IModule
             }
             await StreamBilhetes.Servir(http, clienteId, barramento);
         }).ExcludeFromDescription();
+
+        // Precificacao (so gestao): hold teorico x GGR real e CLV por mercado e por liga, nos bilhetes criados no
+        // periodo [de, ate) (padrao: ultimos 30 dias).
+        endpoints.MapGet("/api/backoffice/precificacao/relatorio", [Authorize(Roles = Perfis.Gestao)]
+            Ok<RelatorioPrecificacaoResposta> (DateTimeOffset? de, DateTimeOffset? ate, RelatorioPrecificacao relatorio, TimeProvider relogio) =>
+        {
+            var fim = ate ?? relogio.GetUtcNow();
+            return TypedResults.Ok(relatorio.Gerar(de ?? fim.AddDays(-30), fim));
+        }).WithTags("BackOffice");
 
         endpoints.MapPost("/api/bilhetes/{bilheteId:guid}/liquidar", [Authorize(Roles = Perfis.Gestao)]
             Results<Ok<LiquidacaoResposta>, NotFound<ErroOrquestrador>, BadRequest<ErroOrquestrador>>
@@ -210,4 +222,10 @@ public sealed record ApostaRequest(
     List<ApostaSelecaoRequest>? Selecoes,
     decimal? OddCombinada = null); // Criar Aposta: a odd combinada que o cliente viu (a casa confere)
 
-public sealed record ApostaSelecaoRequest(string Evento, string Mercado, string Selecao, decimal Odd, long Versao = 0);
+/// <param name="Bloco">
+/// Aditivo: chave do bloco same-game ("Criar aposta" ligado) a que a selecao pertence. Selecoes com a mesma chave
+/// formam UMA perna, precificada por correlacao; sem chave, a selecao e uma perna simples.
+/// </param>
+/// <param name="OddBloco">Aditivo: odd combinada do bloco que o cliente viu (a mesma em todas as selecoes do bloco).</param>
+public sealed record ApostaSelecaoRequest(string Evento, string Mercado, string Selecao, decimal Odd, long Versao = 0,
+    string? Bloco = null, decimal? OddBloco = null);

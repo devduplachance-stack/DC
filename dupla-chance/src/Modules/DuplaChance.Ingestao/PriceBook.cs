@@ -1,3 +1,4 @@
+using DuplaChance.Shared.Contracts;
 using DuplaChance.Shared.Domain;
 
 namespace DuplaChance.Ingestao;
@@ -65,7 +66,31 @@ public sealed class PriceBook
     // isso, uma aposta nova no mesmo id seria liquidada pelo resultado ja gravado do jogo antigo.
     private readonly HashSet<FixtureId> _encerrados = new();
 
+    // CLV: prob. justa do ULTIMO preco pre-jogo (mercado nao ao vivo, jogo antes do inicio) de cada selecao. Sobrevive
+    // a Substituir/RemoverJogo (a liquidacao le depois do fim do jogo); poda as de jogos que comecaram ha mais de 3 dias.
+    private readonly Dictionary<SelectionId, (decimal Prob, DateTimeOffset Inicio, MarketId Mercado, FixtureId Jogo)> _fechamento = new();
+    public static readonly TimeSpan RetencaoFechamento = TimeSpan.FromDays(3);
+
     public PriceBook(TimeProvider relogio) => _relogio = relogio;
+
+    /// <summary>Prob. justa de fechamento (ultimo preco pre-jogo antes do inicio) da selecao; null se desconhecida.</summary>
+    public decimal? ProbabilidadeJustaDeFechamento(SelectionId selecao)
+    {
+        lock (_trava)
+            return _fechamento.TryGetValue(selecao, out var f) ? f.Prob : null;
+    }
+
+    /// <summary>
+    /// Linhas de fechamento dos jogos que ja comecaram (inicio &lt;= agora): congeladas, prontas para persistir. Pre-jogo
+    /// ainda aberto fica de fora (o fechamento ainda pode mudar).
+    /// </summary>
+    public IReadOnlyList<FechamentoSelecao> FechamentosDeJogosIniciados(DateTimeOffset agora)
+    {
+        lock (_trava)
+            return _fechamento.Where(kv => kv.Value.Inicio <= agora)
+                .Select(kv => new FechamentoSelecao(kv.Key, kv.Value.Mercado, kv.Value.Jogo, kv.Value.Prob, kv.Value.Inicio))
+                .ToList();
+    }
 
     /// <summary>
     /// Disparado a cada mudanca (Atualizar, Substituir, VerificarRelogio, ReemitirPrecos) com o delta.
@@ -166,7 +191,15 @@ public sealed class PriceBook
                 continue;
             _precos[p.SelectionId] = p;
             aplicados++;
+            if (p.ProbabilidadeJusta is { } pj && _selecoes.TryGetValue(p.SelectionId, out var sel)
+                && _mercados.TryGetValue(sel.MarketId, out var mk) && !mk.AoVivo
+                && _jogos.TryGetValue(mk.FixtureId, out var jogo) && jogo.Inicio > agora)
+                _fechamento[p.SelectionId] = (pj, jogo.Inicio, mk.Id, mk.FixtureId);
         }
+
+        if (_fechamento.Count > 50_000)
+            foreach (var velho in _fechamento.Where(kv => kv.Value.Inicio < agora - RetencaoFechamento).Select(kv => kv.Key).ToList())
+                _fechamento.Remove(velho);
 
         UltimaAtualizacao = agora;
         return aplicados;

@@ -397,20 +397,24 @@ public sealed class AceitacaoApostaTests : IDisposable
     {
         Liberar(5000m);
 
-        // 1500 x (3 x 6 = 18) = 27000, acima do premio maximo por bilhete (25000).
-        var r = _servico.Apostar(Pedido(BetType.Multipla, 1500m, "req-1", 3.0m, 6.0m));
+        // 2400 x (5 x 5 = 25) = 60000, acima do teto de pagamento por bilhete (50000, fonte unica do limite).
+        var r = _servico.Apostar(Pedido(BetType.Multipla, 2400m, "req-1", 5.0m, 5.0m));
 
-        DeveRecusarSemReservar(r, "acima do máximo por bilhete", saldoEsperado: 5000m);
+        DeveRecusarSemReservar(r, "acima do teto de pagamento", saldoEsperado: 5000m);
     }
 
     [Fact]
-    public void Recusa_odd_total_acima_da_odd_maxima_da_casa()
+    public void Recusa_selecao_acima_da_odd_maxima_por_selecao_e_combinada_acima_do_teto()
     {
         Liberar(500m);
 
-        // 5 x 5 = 25, acima da odd maxima da casa (20).
-        var r = _servico.Apostar(Pedido(BetType.Multipla, 100m, "req-1", 5.0m, 5.0m));
+        // Uma selecao de 501: acima da odd maxima por selecao (500), mesmo numa multipla de odd total aceitavel (751,5).
+        var r = _servico.Apostar(Pedido(BetType.Multipla, 1m, "req-1", 501.0m, 1.5m));
+        DeveRecusarSemReservar(r, "máxima por seleção", saldoEsperado: 500m);
 
-        DeveRecusarSemReservar(r, "odd total", saldoEsperado: 500m);
+        _feed.Definir("sel-0", 5.0m);
+        _feed.Definir("sel-1", 5.0m);
+        // 5 x 5 = 25: antes barrada (odd total > 20), agora aceita (cada selecao <= 500, combinada <= 1000).
+        _servico.Apostar(Pedido(BetType.Multipla, 10m, "req-2", 5.0m, 5.0m)).Status.Should().Be(PlacementStatus.Aceita);
     }
 }

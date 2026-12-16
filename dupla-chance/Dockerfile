@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1
-# API Dupla Chance para producao (Google Cloud Run). Contexto de build: esta pasta (dupla-chance/).
+# API Dupla Chance para producao (Render, Web Service Docker). Contexto de build: esta pasta (dupla-chance/).
 # Toda a configuracao vem de variavel de ambiente (ver DEPLOY.md); nenhum segredo entra na imagem.
 #   docker build -t dupla-chance-api .
 #   docker run -p 8080:8080 --env-file .env.producao dupla-chance-api
@@ -39,7 +39,7 @@ ENV ASPNETCORE_ENVIRONMENT=Production \
 # Usuario sem privilegio que ja vem na imagem aspnet:8.0.
 USER $APP_UID
 
-# O Cloud Run injeta PORT (8080 por padrao); a porta NAO e fixa: o bind e em http://0.0.0.0:${PORT}.
+# O Render injeta PORT; a porta NAO e fixa: o bind e em http://0.0.0.0:${PORT}.
 # Sem PORT (docker run local), 8080. O --urls vence o ASPNETCORE_HTTP_PORTS da imagem base.
 EXPOSE 8080
 ENTRYPOINT ["sh", "-c", "exec dotnet DuplaChance.Api.dll --urls \"http://0.0.0.0:${PORT:-8080}\""]

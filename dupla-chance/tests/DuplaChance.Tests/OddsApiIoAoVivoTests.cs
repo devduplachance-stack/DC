@@ -99,7 +99,7 @@ public sealed class OddsApiIoAoVivoTests
 
         var j = c.NoBook!;
         j.Jogo.Status.Should().Be(FixtureStatus.Live);
-        j.Mercados.Select(m => m.Mercado.Tipo).Should().BeEquivalentTo("1x2", "dupla_chance", "total_gols_2.5"); // DC derivada do 1x2 (sem nativa)
+        j.Mercados.Select(m => m.Mercado.Tipo).Should().BeEquivalentTo("1x2", "dupla_chance", "empate_anula", "total_gols_2.5"); // DC e empate anula derivados do 1x2
         j.Mercados.Should().OnlyContain(m => m.Mercado.AoVivo && m.Aberto);
         var antes = c.Preco("1x2:casa")!;
         // Varejo (1 casa): 1x2 com 6% + 2 pontos.
@@ -320,7 +320,7 @@ public sealed class OddsApiIoAoVivoTests
         var q = ws.Uri!.Query;
         Param(q, "apiKey").Should().Be(Chave);
         Param(q, "channels").Should().Be("odds,scores,status");
-        Param(q, "markets").Should().Be("ML,Double Chance,Both Teams To Score,Totals,Spread,Corners Totals,Corners Spread,Bookings Totals,Bookings Spread");
+        Param(q, "markets").Should().Be("ML,Double Chance,Both Teams To Score,Totals,Spread,European Handicap,Corners Totals,Corners Spread,Bookings Totals,Bookings Spread,ML HT,Totals HT,ML 2H,Totals 2H,Both Teams To Score HT,Half Time / Full Time");
         Param(q, "sport").Should().Be("football,basketball,american-football", "por esporte: todas as ligas ao vivo");
         Param(q, "leagues").Should().BeNull("sem filtro de ligas (e sem o teto de 20)");
         Param(q, "status").Should().Be("live");

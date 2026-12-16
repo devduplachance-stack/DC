@@ -8,6 +8,7 @@ public sealed class OrquestradorDbContext : DbContext
 
     public DbSet<Bilhete> Bilhetes => Set<Bilhete>();
     public DbSet<ResultadoJogo> ResultadosJogo => Set<ResultadoJogo>();
+    public DbSet<FechamentoClv> FechamentosClv => Set<FechamentoClv>();
 
     protected override void OnModelCreating(ModelBuilder b)
     {
@@ -44,6 +45,14 @@ public sealed class OrquestradorDbContext : DbContext
         s.Property(x => x.NomeMercado).HasMaxLength(200);
         s.Property(x => x.RotuloSelecao).HasMaxLength(200);
         s.Property(x => x.Linha).HasColumnType("numeric(9,2)");
+        // Perna same-game (bloco do Criar aposta dentro de um bilhete de pernas): aditivo, nulavel.
+        s.Ignore(x => x.ModeloPerna);
+        s.Property(x => x.OddPerna).HasColumnType("numeric(18,6)");
+        s.Property(x => x.OddBasePerna).HasColumnType("numeric(18,6)");
+        s.Property(x => x.MargemPerna).HasColumnType("numeric(9,6)");
+        // CLV / hold teorico (aditivo, nulavel).
+        s.Property(x => x.ProbJustaAceite).HasColumnType("numeric(9,6)");
+        s.Property(x => x.ProbJustaFechamento).HasColumnType("numeric(9,6)");
 
         // Resultado final de cada jogo (reconciliacao): um por jogo.
         var r = b.Entity<ResultadoJogo>();
@@ -53,5 +62,15 @@ public sealed class OrquestradorDbContext : DbContext
         r.Property(x => x.Status).HasConversion<string>().HasMaxLength(20); // enum do Shared: grava o nome
         r.Ignore(x => x.ListaMercadosAnulados);
         r.Property(x => x.VencedorDesistencia).HasMaxLength(10);
+
+        // CLV duravel: fechamento (prob. justa do ultimo preco pre-jogo) por selecao, gravado UMA vez no inicio do jogo.
+        var f = b.Entity<FechamentoClv>();
+        f.ToTable("fechamento_clv");
+        f.HasKey(x => x.SelectionId);
+        f.Property(x => x.SelectionId).HasMaxLength(200);
+        f.Property(x => x.MarketId).HasMaxLength(200);
+        f.Property(x => x.FixtureId).HasMaxLength(200);
+        f.Property(x => x.ProbJusta).HasColumnType("numeric(9,6)");
+        f.HasIndex(x => x.FixtureId);
     }
 }

@@ -33,7 +33,9 @@ public sealed record DiagnosticoOddsApiIoResposta(
 /// </summary>
 public sealed class DiagnosticoOddsApiIo
 {
-    private static readonly string[] CamposSelecao = ["home", "draw", "away", "over", "under", "yes", "no"];
+    // Inclui as chaves da Double Chance servida pela Bet365 (1X/12/X2): sem elas o diagnostico dava falso negativo
+    // ("Bet365 nao precifica DC") com a DC presente.
+    private static readonly string[] CamposSelecao = ["home", "draw", "away", "over", "under", "yes", "no", "1X", "12", "X2", "none", "odd", "even"];
 
     private readonly OddsApiIoClient _cliente;
     private readonly OddsApiIoOpcoes _opcoes;
@@ -162,6 +164,8 @@ public sealed class DiagnosticoOddsApiIo
     private static bool Liquida(OiLinha l, ReferenciaOpcoes o)
     {
         var presentes = CamposSelecao.Where(c => l.Numero(c) is > 1m).ToList();
+        // Mesmo gate da referencia: volume casado (orderBook.marketMatched) >= LiquidezMinimaExchange.
+        if (o.LiquidezMinimaExchange > 0m && (l.Casado() is not { } casado || casado < o.LiquidezMinimaExchange)) return false;
         return presentes.Count >= 2 && presentes.All(c =>
         {
             var back = l.Numero(c)!.Value;

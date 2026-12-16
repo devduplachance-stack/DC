@@ -51,7 +51,9 @@ public sealed class OddsApiIoOpcoes
 
     public static readonly IReadOnlyDictionary<string, string> MercadosPadrao = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
     {
-        [SportsOddsApiIo.Futebol] = "ML,Double Chance,Both Teams To Score,Totals,Spread",
+        // Double Chance nativa: so sanity-check (a DC publicada sai do 1x2 justo). Mercados de gols derivados (placar
+        // exato, total do time, par/impar...) saem do MODELO, nao sao pedidos. Sem Player Props; "Bet365 (no latency)" nao e pedida.
+        [SportsOddsApiIo.Futebol] = "ML,Double Chance,Both Teams To Score,Totals,Spread,European Handicap",
         [SportsOddsApiIo.Basquete] = "ML,Totals,Spread",
         [SportsOddsApiIo.FutebolAmericano] = "ML,Totals,Spread",
         [SportsOddsApiIo.Tenis] = "ML,Totals (Games),Spread (Games)",
@@ -59,6 +61,9 @@ public sealed class OddsApiIoOpcoes
 
     /// <summary>Cauda longa acrescentada aos padrao com LiquidacaoExterna (futebol) e Props (basquete/NFL).</summary>
     public const string MercadosEscanteiosCartoes = "Corners Totals,Corners Spread,Bookings Totals,Bookings Spread";
+
+    /// <summary>Mercados de tempo + 1o/ultimo a marcar (futebol): so com LiquidacaoExterna (o placar final nao os decide).</summary>
+    public const string MercadosTempo = "ML HT,Totals HT,ML 2H,Totals 2H,Both Teams To Score HT,Half Time / Full Time";
     public const string MercadoProps = "Player Props";
 
     /// <summary>Mercados configurados (sem vazios) ou, se nenhum, os padrao (+ cauda longa liquidavel por fora).</summary>
@@ -69,7 +74,7 @@ public sealed class OddsApiIoOpcoes
         if (conf.Count > 0) return conf;
         var padrao = new Dictionary<string, string>(MercadosPadrao, StringComparer.OrdinalIgnoreCase);
         if (LiquidacaoExterna)
-            padrao[SportsOddsApiIo.Futebol] += "," + MercadosEscanteiosCartoes;
+            padrao[SportsOddsApiIo.Futebol] += "," + MercadosEscanteiosCartoes + "," + MercadosTempo;
         if (LiquidacaoExterna && Props)
             foreach (var esporte in new[] { SportsOddsApiIo.Basquete, SportsOddsApiIo.FutebolAmericano })
                 padrao[esporte] += "," + MercadoProps;
@@ -104,8 +109,32 @@ public sealed class OddsApiIoOpcoes
 
     public int MaxPaginasEventos { get; set; } = 5;
 
-    /// <summary>Quantas linhas de Total/Handicap por jogo (as mais proximas da principal), como TheOddsApi:LinhasTotais.</summary>
+    /// <summary>Quantas linhas de Total/Handicap por jogo (as mais proximas da principal), como TheOddsApi:LinhasTotais.
+    /// Vale ao vivo e nos outros esportes; no futebol PRE-JOGO valem as linhas principais abaixo.</summary>
     public int LinhasTotais { get; set; } = 3;
+
+    /// <summary>Futebol pre-jogo: linhas de Total de gols publicadas (as que tiverem referencia). Vazio = LinhasTotais.</summary>
+    public string LinhasTotaisPreJogo { get; set; } = "1.5,2.5,3.5,4.5";
+
+    /// <summary>Futebol pre-jogo: linhas de handicap asiatico (do mandante) publicadas. Linhas de quarto ficam
+    /// fora da pre-jogo (o Criar Aposta precifica pelo modelo; ao vivo seguem as N mais proximas). Vazio = LinhasTotais.</summary>
+    public string LinhasHandicapPreJogo { get; set; } = "-2,-1.5,-1,-0.5,0,0.5,1,1.5,2";
+
+    /// <summary>
+    /// Futebol pre-jogo: mercados de gols derivados do MODELO (Dixon-Coles calibrado no 1x2 justo + totais .5): empate
+    /// anula (do 1x2), placar exato, total do time, sem sofrer gol, par/impar, gols exatos, faixa, margem de vitoria,
+    /// quais times marcam e, com LiquidacaoExterna, 1o/ultimo time a marcar. Com o exchange iliquido (varejo), Ambas
+    /// marcam e Total de gols .5 tambem caem para o modelo quando o 1x2 e sharp.
+    /// </summary>
+    public bool MercadosModelo { get; set; } = true;
+
+    /// <summary>Linhas de total de gols de CADA time (total_casa_/total_fora_) pelo modelo.</summary>
+    public string LinhasTotalTime { get; set; } = "0.5,1.5,2.5";
+
+    public static IReadOnlyList<decimal> ListaDeLinhas(string? texto)
+        => (texto ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Select(x => decimal.TryParse(x, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var l) ? l : (decimal?)null)
+            .Where(x => x is not null).Select(x => x!.Value).Distinct().ToList();
 
     /// <summary>
     /// Odd mais velha que isto (updatedAt do mercado) nao e preco valido: a casa cai para o proximo nivel
@@ -174,8 +203,11 @@ public sealed class ReferenciaOpcoes
     /// <summary>Spread maximo do exchange por selecao: lay / back - 1 (0.05 = 5%). Acima: iliquido.</summary>
     public decimal SpreadMaximoExchange { get; set; } = 0.05m;
 
-    /// <summary>Liquidez minima (depth, GBP) no melhor back de cada selecao; 0 = nao confere. Sem depth na resposta com minimo > 0: iliquido.</summary>
-    public decimal LiquidezMinimaExchange { get; set; }
+    /// <summary>
+    /// Volume CASADO minimo no mercado/linha do exchange (orderBook.marketMatched, GBP) para ancorar como sharp;
+    /// 0 = nao confere. Sem o volume na resposta com minimo &gt; 0: iliquido (desce para o proximo nivel).
+    /// </summary>
+    public decimal LiquidezMinimaExchange { get; set; } = 500m;
 
     public static readonly IReadOnlyList<string> OrdemPadrao = [NivelSharp, NivelExchange, NivelMediana, NivelUnica];
 

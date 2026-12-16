@@ -797,7 +797,7 @@ public sealed class OddsApiIoLiquidacaoTests : IDisposable
               {"name":"ML","updatedAt":"2026-12-15T20:30:00Z","odds":[{"home":"1.85","draw":"3.40","away":"4.50"}]},
               {"name":"Corners Totals","updatedAt":"2026-12-15T20:30:00Z","odds":[{"hdp":9.5,"over":"1.90","under":"1.90"}]}]}
             """);
-        book.Listar().Single().Mercados.Select(m => m.Mercado.Tipo).Should().Equal("1x2", "dupla_chance"); // DC derivada do 1x2 (sem nativa)
+        book.Listar().Single().Mercados.Select(m => m.Mercado.Tipo).Should().Equal("1x2", "dupla_chance", "empate_anula"); // DC e empate anula derivados do 1x2
         semExterna.MercadosAtivos()[SportsOddsApiIo.Futebol].Should().NotContain("Corners");
     }
 

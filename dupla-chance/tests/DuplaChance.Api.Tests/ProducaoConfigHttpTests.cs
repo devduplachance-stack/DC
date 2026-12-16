@@ -236,12 +236,12 @@ public sealed class ProducaoConfigHttpTests
         (await LoginAsync(http, "203.0.113.3")).Should().Be(HttpStatusCode.TooManyRequests);
     }
 
-    // --- deploy (Cloud Run): provider, health, SSE cross-origin, cadastro com credito, admin inicial ---
+    // --- deploy (Render): provider, health, SSE cross-origin, cadastro com credito, admin inicial ---
 
     [Fact]
     public void Em_Production_sem_Banco_EmMemoria_todos_os_contextos_usam_Npgsql()
     {
-        // Como no Cloud Run: Banco__EmMemoria ausente. Sem APLICAR_MIGRACOES, nada toca no banco no startup.
+        // Como no Render: Banco__EmMemoria ausente. Sem APLICAR_MIGRACOES, nada toca no banco no startup.
         using var api = new Producao(new()
         {
             ["Banco__EmMemoria"] = null,
@@ -368,7 +368,7 @@ public sealed class ProducaoConfigHttpTests
             .Should().Equal(("CreditoLiberado", 500m));
     }
 
-    // --- IP do cliente atras do Cloud Run (ForwardedHeaders, ProxyReverso:SaltosConfiaveis) ---
+    // --- IP do cliente atras do proxy do Render (ForwardedHeaders, ProxyReverso:SaltosConfiaveis) ---
 
     /// <summary>Guarda o IP de cliente que o endpoint de login registra (o mesmo do rate limit).</summary>
     private sealed class LogsDeLogin : ILoggerProvider
@@ -400,13 +400,13 @@ public sealed class ProducaoConfigHttpTests
     }
 
     [Theory]
-    // Cloud Run direto: o front-end do Google acrescenta o IP do cliente; o cliente forjou a esquerda.
+    // Proxy do Render direto: ele acrescenta o IP do cliente; o cliente forjou a esquerda.
     [InlineData("1", "198.51.100.66, 203.0.113.10", "203.0.113.10")]
-    // Load balancer externo + Cloud Run: "forjado, cliente_real, proxy_google" -> 2 saltos confiaveis.
+    // Outro proxy na frente do Render: "forjado, cliente_real, proxy" -> 2 saltos confiaveis.
     [InlineData("2", "198.51.100.66, 203.0.113.10, 35.191.0.5", "203.0.113.10")]
     // Varios valores forjados a esquerda: nenhum e lido.
     [InlineData("2", "10.0.0.1, 198.51.100.66, 203.0.113.10, 35.191.0.5", "203.0.113.10")]
-    // A MESMA cadeia com 1 salto so: resolve o IP do Google. Configuracao errada para esse ingresso; e o
+    // A MESMA cadeia com 1 salto so: resolve o IP do proxy. Configuracao errada para esse ingresso; e o
     // caso que o log de login mostra no 1o deploy (corrigir ProxyReverso__SaltosConfiaveis).
     [InlineData("1", "198.51.100.66, 203.0.113.10, 35.191.0.5", "35.191.0.5")]
     public async Task IP_de_cliente_resolvido_consome_so_os_saltos_confiaveis_da_direita(string saltos, string xff, string esperado)
@@ -430,7 +430,7 @@ public sealed class ProducaoConfigHttpTests
         (await LoginAsync(http, "198.51.100.2, 203.0.113.10, 35.191.0.5")).Should().Be(HttpStatusCode.Unauthorized);
         // Trocar o forjado nao ajuda: o balde e o do cliente_real, ja cheio.
         (await LoginAsync(http, "198.51.100.3, 203.0.113.10, 35.191.0.5")).Should().Be(HttpStatusCode.TooManyRequests);
-        // Outro cliente, mesmo proxy do Google: balde proprio (nao e um limite global).
+        // Outro cliente, mesmo proxy: balde proprio (nao e um limite global).
         (await LoginAsync(http, "198.51.100.1, 203.0.113.20, 35.191.0.5")).Should().Be(HttpStatusCode.Unauthorized);
 
         // Tentativas que chegaram ao endpoint (a recusada pelo limite nao chega): sempre o IP real.

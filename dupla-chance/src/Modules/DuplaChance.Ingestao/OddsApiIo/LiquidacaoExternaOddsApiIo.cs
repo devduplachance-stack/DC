@@ -8,7 +8,8 @@ namespace DuplaChance.Ingestao.OddsApiIo;
 
 /// <summary>
 /// ILiquidacaoExternaPort pelo POST /settlements/grade do odds-api.io. Atende SO a cauda longa dos jogos "oi-":
-/// escanteios_*, cartoes_* (e prop_* com Feed:OddsApiIo:Props). Mercados de placar (1x2, dupla_chance,
+/// escanteios_*, cartoes_* (e prop_* com Feed:OddsApiIo:Props), mercados de tempo (primeiro_tempo_*, segundo_tempo_*,
+/// intervalo_final) e 1o/ultimo a marcar quando os dois times marcaram. Mercados de placar (1x2, dupla_chance,
 /// ambas_marcam, total_*, handicap_*, vencedor*) NUNCA saem daqui: seguem no motor interno.
 ///
 /// Mapeamento (inverso do OddsApiIoMapeador): escanteios_total_{L} mais/menos -> "Corners Totals" over/under hdp L;
@@ -36,6 +37,7 @@ public sealed class LiquidacaoExternaOddsApiIo : ILiquidacaoExternaPort
            && OddsApiIoMapeador.IdEvento(new FixtureId(fixtureId)) is not null
            && (tipoMercado.StartsWith("escanteios_", StringComparison.Ordinal)
                || tipoMercado.StartsWith("cartoes_", StringComparison.Ordinal)
+               || DeTempo(tipoMercado)
                || (_opcoes.Props && tipoMercado.StartsWith("prop_", StringComparison.Ordinal)));
 
     public async Task<IReadOnlyList<GradeExterna>> GradarAsync(IReadOnlyList<SelecaoGradeExterna> selecoes, CancellationToken ct)
@@ -71,6 +73,47 @@ public sealed class LiquidacaoExternaOddsApiIo : ILiquidacaoExternaPort
         return vereditos;
     }
 
+    /// <summary>
+    /// Mercados de tempo e de ordem dos gols (futebol): o placar final nao decide. primeiro_marcar/ultimo_marcar chegam
+    /// aqui so quando os dois times marcaram (0-0 e "so um marcou" o motor interno ja liquidou).
+    /// </summary>
+    public static bool DeTempo(string tipo)
+        => tipo.StartsWith("primeiro_tempo_", StringComparison.Ordinal) || tipo.StartsWith("segundo_tempo_", StringComparison.Ordinal)
+           || tipo is "intervalo_final" or "primeiro_marcar" or "ultimo_marcar";
+
+    private static string? Lado(string opcao) => opcao switch
+    {
+        "casa" => "home", "empate" => "draw", "fora" => "away", "nenhum" => "none",
+        "mais" => "over", "menos" => "under", "sim" => "yes", "nao" => "no", _ => null,
+    };
+
+    /// <summary>
+    /// Tempo/ordem dos gols -> grade (doc /guides/settlement): "ML HT"/"ML 2H" home/draw/away; "Totals HT"/"Totals 2H"
+    /// over/under + hdp; "Both Teams To Score HT" yes/no; "Half Time / Full Time" par "home/draw" (intervalo/final);
+    /// "First/Last Team To Score" home/away/none.
+    /// </summary>
+    private static OiSelecaoGrade? PedidoDeTempo(string referencia, long eventId, string tipo, string opcao)
+    {
+        decimal? Hdp(string prefixo) => decimal.TryParse(tipo[prefixo.Length..], NumberStyles.Float, CultureInfo.InvariantCulture, out var l) ? l : null;
+        (string Market, decimal? Hdp, bool ComLinha)? alvo = tipo switch
+        {
+            "primeiro_tempo_1x2" => (OddsApiIoMapeador.MercadoMLHT, null, false),
+            "segundo_tempo_1x2" => (OddsApiIoMapeador.MercadoML2H, null, false),
+            "primeiro_tempo_ambas_marcam" => (OddsApiIoMapeador.MercadoBttsHT, null, false),
+            "primeiro_marcar" => (OddsApiIoMapeador.MercadoPrimeiroMarcar, null, false),
+            "ultimo_marcar" => (OddsApiIoMapeador.MercadoUltimoMarcar, null, false),
+            "intervalo_final" => (OddsApiIoMapeador.MercadoHTFT, null, false),
+            _ when tipo.StartsWith("primeiro_tempo_total_", StringComparison.Ordinal) => (OddsApiIoMapeador.MercadoTotalsHT, Hdp("primeiro_tempo_total_"), true),
+            _ when tipo.StartsWith("segundo_tempo_total_", StringComparison.Ordinal) => (OddsApiIoMapeador.MercadoTotals2H, Hdp("segundo_tempo_total_"), true),
+            _ => null,
+        };
+        if (alvo is not { } a || (a.ComLinha && a.Hdp is null)) return null;
+        string? side = tipo == "intervalo_final"
+            ? opcao.Split('-') is [var ht, var ft] && Lado(ht) is { } l1 && Lado(ft) is { } l2 && l1 != "none" && l2 != "none" ? $"{l1}/{l2}" : null
+            : Lado(opcao);
+        return side is null ? null : new OiSelecaoGrade(referencia, eventId, a.Market, side, a.Hdp);
+    }
+
     /// <summary>Selecao da casa -> selecao do grade; null se o tipo/opcao nao tem par.</summary>
     public OiSelecaoGrade? Pedido(SelecaoGradeExterna s)
     {
@@ -78,6 +121,7 @@ public sealed class LiquidacaoExternaOddsApiIo : ILiquidacaoExternaPort
             || !long.TryParse(ev, NumberStyles.Integer, CultureInfo.InvariantCulture, out var eventId))
             return null;
         var tipo = s.TipoMercado;
+        if (DeTempo(tipo)) return PedidoDeTempo(s.Ref, eventId, tipo, s.Opcao);
         var linhaTxt = tipo[(tipo.LastIndexOf('_') + 1)..];
         if (!decimal.TryParse(linhaTxt, NumberStyles.Float, CultureInfo.InvariantCulture, out var linha)) return null;
 

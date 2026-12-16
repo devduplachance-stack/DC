@@ -86,9 +86,14 @@ public sealed record SelectionLink(
     string? NomeMercado = null, string? RotuloSelecao = null);
 
 /// <summary>Preco versionado. Version + AsOf permitem recusar aposta em odd vencida.</summary>
+/// <param name="ProbabilidadeJusta">
+/// Aditivo: probabilidade justa (sem margem) de onde a odd saiu, quando a fonte precifica (odds-api.io). Null nas
+/// fontes que repassam a odd do provedor. Base do modelo do Criar aposta e da leitura de vazamento (CLV).
+/// </param>
 public sealed record Price(
     SelectionId SelectionId,
     decimal Odd,
     PriceState Estado,
     long Version,
-    DateTimeOffset AsOf);
+    DateTimeOffset AsOf,
+    decimal? ProbabilidadeJusta = null);

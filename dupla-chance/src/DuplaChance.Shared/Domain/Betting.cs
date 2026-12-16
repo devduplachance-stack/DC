@@ -6,7 +6,9 @@ public sealed record BetSelectionInput(
     MarketId MarketId,
     SelectionId SelectionId,
     decimal OddVista,
-    long VersionVista);
+    long VersionVista,
+    string? BlocoSameGame = null,   // aditivo: chave do bloco same-game (Criar aposta) a que a selecao pertence; null = perna simples
+    decimal? OddBlocoVista = null); // aditivo: odd combinada do bloco que o cliente viu (igual em todas as selecoes do bloco)
 
 /// <summary>
 /// Pedido de aposta. RequestId e o identificador da requisicao (idempotencia): a mesma requisicao

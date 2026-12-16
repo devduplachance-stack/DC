@@ -13,7 +13,7 @@ public sealed record FimConexaoWs(
 
 /// <summary>
 /// Ao vivo do odds-api.io pelo WebSocket (Feed:Fonte=oddsapiio + Feed:OddsApiIo:WebSocket=true). IHostedService
-/// de instancia unica (a arquitetura ja exige: Cloud Run min=max=1) com UMA conexao (a chave aceita 2; abrir uma
+/// de instancia unica (a arquitetura ja exige: Render, 1 instancia) com UMA conexao (a chave aceita 2; abrir uma
 /// 3a derruba a mais antiga com 1008). O pre-jogo segue pelo REST (OddsApiIoFeedSource).
 ///
 /// URL: channels=odds,scores,status (allowlist: sem "odds" nao vem odds), markets (obrigatorio no canal odds; a

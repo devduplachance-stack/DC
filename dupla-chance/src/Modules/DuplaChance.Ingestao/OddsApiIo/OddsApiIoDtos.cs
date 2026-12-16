@@ -166,6 +166,20 @@ public sealed class OiLinha
     /// </summary>
     public decimal? LinhaHdp() => Numero("hdp");
 
+    /// <summary>Volume casado da linha no exchange (orderBook.marketMatched); null se o book nao veio ou nao traz.</summary>
+    public decimal? Casado()
+    {
+        if (Campos is null || !Campos.TryGetValue("orderBook", out var ob) || ob.ValueKind != JsonValueKind.Object
+            || !ob.TryGetProperty("marketMatched", out var mm))
+            return null;
+        return mm.ValueKind switch
+        {
+            JsonValueKind.Number when mm.TryGetDecimal(out var d) => d,
+            JsonValueKind.String when decimal.TryParse(mm.GetString(), NumberStyles.Number, CultureInfo.InvariantCulture, out var d) => d,
+            _ => null,
+        };
+    }
+
     /// <summary>Campo texto (ex.: "basis": rest_of_match | full_match no Spread de futebol ao vivo); null se ausente.</summary>
     public string? Texto(string campo)
         => Campos is not null && Campos.TryGetValue(campo, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;

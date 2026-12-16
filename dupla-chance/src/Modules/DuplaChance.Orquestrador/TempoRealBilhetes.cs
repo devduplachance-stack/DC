@@ -155,6 +155,11 @@ public sealed class LiquidacaoOpcoes
     /// pede reenvio no maximo 1x por minuto por selecao). So roda com a porta registrada.
     /// </summary>
     public int ExternaIntervaloSegundos { get; set; } = 60;
+
+    /// <summary>
+    /// CLV duravel: intervalo da captura do fechamento (jogos que comecaram -> tabela fechamento_clv). Minimo 5 s.
+    /// </summary>
+    public int CapturaFechamentoIntervaloSegundos { get; set; } = 30;
 }
 
 /// <summary>

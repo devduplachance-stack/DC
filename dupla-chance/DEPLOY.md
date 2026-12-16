@@ -2,51 +2,46 @@
 
 | Peça | Onde | Como |
 |---|---|---|
-| API (.NET 8, este repo) | Google Cloud Run, região `southamerica-east1` (São Paulo) | imagem do `Dockerfile` desta pasta |
+| API (.NET 8, este repo) | Render: Web Service, runtime Docker | imagem do `Dockerfile` desta pasta (Root Directory = `dupla-chance`) |
 | Front (Next.js, `dupla-chance-web`) | Vercel | build da Vercel, `NEXT_PUBLIC_API_URL` apontando para a API |
-| Banco | Postgres gerenciado externo em São Paulo | a API conecta por `ConnectionStrings__Postgres` |
+| Banco | Supabase (Postgres gerenciado) | a API conecta por `ConnectionStrings__Postgres` (pooler do Supabase, ver seção 2) |
 
 Toda configuração é por variável de ambiente (padrão `Secao__Chave` do .NET). Nenhum segredo fica no
 repositório nem na imagem: o `appsettings.Development.json` (chave JWT e usuários de dev) é removido no
 build. Os nomes abaixo são as chaves reais lidas pelo código.
 
-## 1. Cloud Run: instância única, CPU sempre alocada
+## 1. Render: instância única, sempre ligada
 
 A arquitetura de hoje **exige uma instância só**, sempre ligada:
 
 - o book de preços, os barramentos de tempo real (SSE) e o simulador ao vivo vivem **em memória**;
 - o simulador ao vivo, a reconciliação da liquidação e os jobs rodam em segundo plano (`IHostedService`),
-  fora de requisição, então precisam de CPU mesmo sem tráfego;
+  fora de requisição, então precisam do processo rodando mesmo sem tráfego;
 - as migrações rodam no startup (`APLICAR_MIGRACOES=true`), seguro só com uma instância.
 
-Configuração obrigatória do serviço:
+Configuração obrigatória do Web Service:
 
-- **min instances = 1 e max instances = 1**;
-- **CPU sempre alocada** (`--no-cpu-throttling`, "CPU is always allocated");
-- **timeout de requisição 3600 s**: os streams SSE são conexões longas. Ao fim do timeout o Cloud Run
-  corta o stream e o front reconecta sozinho (EventSource com `Last-Event-ID` nos preços; backoff nos
-  bilhetes);
-- porta: não configurar. O Cloud Run injeta `PORT` (8080) e a imagem faz bind em `http://0.0.0.0:${PORT}`.
+- **plano pago** (o gratuito dorme sem tráfego e para os jobs em segundo plano);
+- **1 instância, sem autoscaling**;
+- região: a mais próxima da região do projeto Supabase (cada consulta atravessa essa distância);
+- porta: não configurar. O Render injeta `PORT` e a imagem faz bind em `http://0.0.0.0:${PORT}`;
+- variáveis em **Environment** do serviço (ou num Environment Group); as secretas nunca no repositório.
+
+Streams SSE são conexões longas: se a plataforma cortar uma, o front reconecta sozinho (EventSource com
+`Last-Event-ID` nos preços; backoff nos bilhetes).
+
+**Deploy sem downtime:** o Render sobe a instância nova e só derruba a antiga quando a nova passa no health
+check. Por alguns segundos as duas rodam juntas: as migrações da nova rodam com a antiga servindo (as nossas são
+aditivas) e, com `Feed__OddsApiIo__WebSocket=true`, as duas abrem WS (a chave aceita 2 conexões).
 
 Health checks (anônimos; não dependem do feed nem de autenticação):
 
-| Probe | Rota | O que checa |
+| Rota | O que checa | Uso no Render |
 |---|---|---|
-| startup | `GET /health` | o Postgres responde (as migrações já rodaram antes de a porta abrir) |
-| liveness | `GET /health/live` | só que o processo responde (queda do banco não reinicia a instância) |
+| `GET /health` | o Postgres responde (as migrações já rodaram antes de a porta abrir) | conferir no primeiro deploy |
+| `GET /health/live` | só que o processo responde | **Health Check Path** do serviço: queda do banco não reinicia a instância |
 
-As migrações rodam **antes** de a API abrir a porta: dê folga ao startup probe (ex.: período 10 s,
-30 tentativas).
-
-```bash
-# Exemplo (ajuste projeto, repositório e nomes dos secrets do Secret Manager):
-gcloud run deploy dupla-chance-api \
-  --source . --region southamerica-east1 \
-  --min-instances 1 --max-instances 1 --no-cpu-throttling --timeout 3600 \
-  --allow-unauthenticated \
-  --set-env-vars "Feed__Fonte=simulado,Feed__SimularAoVivo=true,Feed__Tenis__Habilitado=true,APLICAR_MIGRACOES=true,Frontend__Origens=https://<projeto>.vercel.app,Admin__Email=<email-do-admin>" \
-  --set-secrets "ConnectionStrings__Postgres=dc-postgres:latest,Jwt__Chave=dc-jwt:latest,Admin__Senha=dc-admin-senha:latest"
-```
+As migrações rodam **antes** de a API abrir a porta: o primeiro deploy demora mais para ficar saudável.
 
 ## 2. Variáveis de ambiente da API
 
@@ -54,7 +49,7 @@ gcloud run deploy dupla-chance-api \
 
 | Variável | Segredo? | Valor |
 |---|---|---|
-| `ConnectionStrings__Postgres` | **sim** | formato Npgsql (não URL): `Host=<host>;Port=5432;Database=<db>;Username=<usuario>;Password=<senha>;SSL Mode=Require` |
+| `ConnectionStrings__Postgres` | **sim** | formato Npgsql (não URL). Supabase: use o **Session pooler** (Connect → Session pooler; IPv4, porta 5432): `Host=aws-0-<regiao>.pooler.supabase.com;Port=5432;Database=postgres;Username=postgres.<ref-do-projeto>;Password=<senha>;SSL Mode=Require`. A conexão direta (`db.<ref>.supabase.co`) é só IPv6; o Transaction pooler (porta 6543) não serve para as migrações e os prepared statements do EF |
 | `Jwt__Chave` | **sim** | aleatória, ≥ 32 bytes (ex.: `openssl rand -base64 48`). Sem ela a API não sobe; não há default |
 | `Frontend__Origens` | não | URL(s) do front, separadas por vírgula, sem barra final (ex.: `https://dupla-chance.vercel.app`). `*` é ignorado |
 | `APLICAR_MIGRACOES` | não | `true`: no startup aplica **todas** as migrações pendentes dos 6 módulos (Identidade, Auditoria, Carteira, Orquestrador, Escudos, BackOffice) |
@@ -70,9 +65,9 @@ O `ASPNETCORE_ENVIRONMENT=Production` já vem na imagem.
 
 | Variável | Padrão | Para quê |
 |---|---|---|
-| `PORT` | injetada pelo Cloud Run | porta do bind; não definir |
+| `PORT` | injetada pelo Render | porta do bind; não definir |
 | `ProxyReverso__Habilitado` | `true` fora de dev | resolve o IP do cliente pelo `X-Forwarded-For` (middleware ForwardedHeaders; o rate limit do login usa esse IP) |
-| `ProxyReverso__SaltosConfiaveis` | `1` | quantos proxies confiáveis acrescentam entrada ao `X-Forwarded-For`: **1** no Cloud Run direto; **2** se houver load balancer externo na frente |
+| `ProxyReverso__SaltosConfiaveis` | `1` | quantos proxies confiáveis acrescentam entrada ao `X-Forwarded-For`: **1** com o proxy do Render direto; **2** se houver outro proxy/CDN seu na frente (confira no log do primeiro login, seção 3) |
 | `SimuladorAoVivo__Jogos` | `2` | quantos jogos de futebol ficam ao vivo |
 | `SimuladorAoVivo__DuracaoMinSegundos` / `__DuracaoMaxSegundos` | `180` / `360` | duração de cada jogo ao vivo simulado |
 | `SimuladorAoVivo__TenisDesistencia` | `false` | `true`: o próximo jogo de tênis simulado termina por desistência (demonstração) |
@@ -80,10 +75,11 @@ O `ASPNETCORE_ENVIRONMENT=Production` já vem na imagem.
 | `LimiteLogin__Requisicoes` / `__JanelaSegundos` | `10` / `60` | rate limit do login por IP |
 | `Liquidacao__ReconciliacaoIntervaloSegundos` | `60` | reconciliação da liquidação |
 | `Liquidacao__ExternaIntervaloSegundos` | `60` | job da liquidação externa (cauda longa via `/settlements/grade`); mínimo 60 s. Só age com `Feed__Fonte=oddsapiio` + `Feed__OddsApiIo__LiquidacaoExterna=true` |
+| `Liquidacao__CapturaFechamentoIntervaloSegundos` | `30` | CLV durável: a cada N s grava no Postgres (`fechamento_clv`) o fechamento (último preço pré-jogo justo) dos jogos que começaram, uma vez por seleção, sem sobrescrever; também roda no desligamento. A liquidação lê daqui (fallback: memória), então um reinício no meio do jogo não zera o CLV. Mínimo 5 s |
 | `Serilog__MinimumLevel__Default` | `Information` | nível de log |
 | `TheSportsDb__ApiKey` | `123` (chave pública de teste) | origem dos escudos |
 | `TheOddsApi__ApiKey`, `ApiFootball__ApiKey` | — | só se `Feed__Fonte` for uma fonte real (não nesta fase) |
-| `Feed__OddsApiIo__ApiKey` | — (**segredo**: Secret Manager) | só com `Feed__Fonte=oddsapiio`. Sem ela a fonte fica dormente e o fallback cai no simulado |
+| `Feed__OddsApiIo__ApiKey` | — (**segredo**: env secreta no Render) | só com `Feed__Fonte=oddsapiio`. Sem ela a fonte fica dormente e o fallback cai no simulado |
 | `Feed__OddsApiIo__Bookmakers` | `Bet365,Betfair Exchange` | casas pedidas (nomes exatos de `/bookmakers`; o plano limita quantas). Incluir `ON Sharp` se a conta tiver |
 | `Feed__OddsApiIo__IntervaloPreJogo` | `00:05:00` | polling pré-jogo (mínimo 1 min). ~25–40 req por rodada com as 24 competições → ~300–500 req/h; plano pago: 5000/h |
 | `Feed__OddsApiIo__WebSocket` | `false` | ao vivo real: UMA conexão `wss://api.odds-api.io/v3/ws` (add-on pago, 2x o preço do REST; até 2 conexões por chave — não rodar 2 réplicas com WS ligado). Pré-jogo segue no REST. O simulador ao vivo nunca roda com oddsapiio |
@@ -94,6 +90,16 @@ O `ASPNETCORE_ENVIRONMENT=Production` já vem na imagem.
 | `Feed__OddsApiIo__Props` | `false` | Player Props (NBA/NFL) — mapeáveis, desligados por padrão |
 | `Precificacao__Margens__<Familia>` | ver appsettings | margem sobre a prob. justa por família (`Resultado3Vias` 6%, `TotalGols` 5%, `Escanteios` 9%...); o fator global do admin vem depois, na oferta |
 | `Precificacao__PenalidadeVarejo` | `0.02` | pontos a mais quando a âncora é de 1 casa só (varejo) |
+| `Precificacao__MetodoDevig` | `Shin` | de-vig das casas e do exchange: `Shin` (corrige favorito-azarão), `Potencia` ou `Proporcional` (o antigo). Dupla chance (soma 2) é sempre proporcional |
+| `Precificacao__CoefSkewFavoritoAzarao` | `0.015` | margem efetiva = margem do tier + coef × ln(0,5/p): p=0,5 = tier; azarão p≈0,10 ≈ +2,4 pts; favorito p≈0,9 ≈ −0,9 pt (piso: metade do tier). `0` = margem plana |
+| `Feed__OddsApiIo__MercadosModelo` | `true` | futebol pré-jogo: empate anula (do 1x2), placar exato (0-0..4-4 + outro), total do time, sem sofrer gol, par/ímpar, gols exatos, faixa, margem de vitória, quais times marcam e 1º/último a marcar pelo modelo Dixon-Coles calibrado no 1x2 justo + totais .5. Liquidados pelo placar (1º/último com os dois marcando: grade). Ambas marcam / total .5 caem para o modelo quando só o varejo cotaria |
+| `Feed__OddsApiIo__LinhasTotaisPreJogo` / `__LinhasHandicapPreJogo` | `1.5,2.5,3.5,4.5` / `-2,-1.5,…,2` | linhas principais do futebol pré-jogo (sem quarto); vazio = as N mais próximas (`LinhasTotais`), como ao vivo |
+| `Feed__OddsApiIo__LinhasTotalTime` | `0.5,1.5,2.5` | linhas do total de gols de cada time (modelo) |
+| `Precificacao__Margens__PlacarExato` / `__GolsDerivados` / `__Tempo` / `__HandicapEuropeu` | `0.12` / `0.07` / `0.08` / `0.07` | margens das famílias novas (empate anula = a do 1x2, como a DC) |
+| `Feed__OddsApiIo__Referencia__LiquidezMinimaExchange` | `500` | volume casado mínimo (`orderBook.marketMatched`, £) para o Betfair ancorar como sharp; abaixo (ou sem o dado) cai para mediana/Bet365. `0` desliga o gate (o spread ≤ `SpreadMaximoExchange` continua) |
+| `Risco__TetoRetornoPorBilhete` | `50000` | teto de pagamento: retorno possível máximo por bilhete (simples, múltipla, Criar Aposta, pernas mistas); a recusa diz o valor máximo que cabe |
+| `Risco__TetoOddCombinada` | `1000` | teto de pagamento: odd combinada máxima. (múltipla e bloco same-game) |
+| `Risco__OddMaximaPorSelecao` | `500` | odd máxima de uma seleção avulsa. Na grade do placar exato, célula acima dela aparece cinza ("acima do limite da casa") e não é clicável; o front lê o valor em `GET /api/risco/limites` (público). **Substitui `Risco__OddMaximaCasa`** (que limitava a odd total em 20); `Risco__PremioMaximoPorBilhete` foi unificado em `Risco__TetoRetornoPorBilhete` — se as duas variáveis antigas estiverem no Render, são ignoradas (podem ser removidas quando quiser) |
 | `CriarAposta__PontosMargem` | `0.03` | Bet Builder same-game: margem do combo = overround do 1x2 + estes pontos |
 | `CriarAposta__OddMinima` | `1.10` | odd base mínima do combo (antes do fator global) |
 | `CriarAposta__MaxPernas` | `8` | máximo de pernas por combo |
@@ -114,7 +120,7 @@ Não existe seção de config `Esportes`: o esporte sai do jogo, e o único liga
 - **Banco:** em Production os 6 `DbContext` usam Npgsql com `ConnectionStrings__Postgres`, e há teste que
   garante isso. Em Production a API nunca usa banco em memória.
 - **Migrações:** com `APLICAR_MIGRACOES=true`, o startup aplica tudo o que estiver pendente, incluindo
-  `BilheteAutossuficiente`, `ResultadoSetsTenis` e `DesistenciaTenis` (Orquestrador). Se o banco
+  `BilheteAutossuficiente`, `ResultadoSetsTenis`, `DesistenciaTenis`, `ClvSelecoes` e `FechamentoClv` (Orquestrador). Se o banco
   estiver fora, a API falha no startup com a mensagem do contexto que falhou.
 - **Cadastro:** `POST /api/identidade/cadastro` é anônimo, e o cliente nasce com **saldo R$ 0**. O crédito é
   liberado só pelo gerente/admin (`POST /api/carteira/creditos`), com lançamento "CreditoLiberado" no extrato
@@ -130,15 +136,15 @@ Não existe seção de config `Esportes`: o esporte sai do jogo, e o único liga
   `RemoteIpAddress` consumindo `ProxyReverso__SaltosConfiaveis` entradas da **direita** do `X-Forwarded-For`.
   O que o cliente forjar à esquerda nunca é lido. **No primeiro deploy**, confira no log
   `Login: tentativa do IP de cliente {IpCliente} (X-Forwarded-For recebido: ...; conexao de ...)` que
-  `IpCliente` é o IP de quem fez login, e não um IP do Google:
-  - se aparecer um IP do Google, há mais um salto confiável: aumente `ProxyReverso__SaltosConfiaveis`;
+  `IpCliente` é o IP de quem fez login, e não um IP do proxy do Render:
+  - se aparecer um IP do proxy, há mais um salto confiável: aumente `ProxyReverso__SaltosConfiaveis`;
   - se aparecer um IP forjado no header, há um salto a menos: diminua.
 
 ## 4. Front (Vercel, repo `dupla-chance-web`)
 
 | Variável | Valor |
 |---|---|
-| `NEXT_PUBLIC_API_URL` | URL pública da API no Cloud Run, sem barra final (ex.: `https://dupla-chance-api-xxxxx-rj.a.run.app`) |
+| `NEXT_PUBLIC_API_URL` | URL pública da API no Render, sem barra final (ex.: `https://dupla-chance-api.onrender.com`) |
 
 - É a única variável do front. A base da API, dos dois streams SSE e das imagens de escudo vem dela.
 - É embutida no **build**: mudar a URL exige um novo deploy na Vercel.
@@ -146,10 +152,10 @@ Não existe seção de config `Esportes`: o esporte sai do jogo, e o único liga
 
 ## 5. Ordem do primeiro deploy
 
-1. Crie o banco Postgres em São Paulo e os secrets: connection string, chave JWT e senha do admin.
-2. Faça o deploy da API (seção 1). Confira no log a aplicação das migrações e "Admin inicial ... criado".
+1. Crie o projeto no Supabase e anote a connection string do Session pooler. Gere a chave JWT e a senha do admin.
+2. Crie o Web Service no Render (seção 1) com as variáveis da seção 2. Confira no log a aplicação das migrações e "Admin inicial ... criado".
    Confira também `GET /health` = 200.
 3. Faça o deploy do front na Vercel com `NEXT_PUBLIC_API_URL` = URL da API.
-4. Atualize `Frontend__Origens` da API com a URL da Vercel. Isso gera uma nova revisão.
+4. Atualize `Frontend__Origens` da API com a URL da Vercel. Salvar a variável no Render gera um novo deploy.
 5. Teste: cadastro de cliente (nasce com R$ 0), login do admin e liberação de crédito para o cliente. Confira
    também os jogos ao vivo na vitrine e o IP de cliente no log de login.

@@ -145,9 +145,8 @@ curl -s localhost:5080/api/ingestao/status                       # fonte, jogos,
 
 ## Deploy
 
-Produção (API no Google Cloud Run, front na Vercel, Postgres gerenciado em São Paulo): veja
-[DEPLOY.md](DEPLOY.md). Ele traz todas as variáveis de ambiente, a instância única com CPU sempre
-alocada, os health checks e a ordem do primeiro deploy. Modelo de env: [.env.example](.env.example).
+Produção (API no Render, banco no Supabase, front na Vercel): veja [DEPLOY.md](DEPLOY.md). Ele traz todas
+as variáveis de ambiente, a instância única sempre ligada, os health checks e a ordem do primeiro deploy. Modelo de env: [.env.example](.env.example).
 
 ## Testes
 

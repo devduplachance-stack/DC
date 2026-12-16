@@ -102,6 +102,10 @@ public sealed class BetAcceptanceService : IBetAcceptanceService
         if (aposta.Tipo == BetType.CriarAposta)
             return ApostarCriarAposta(aposta, bilheteId);
 
+        // Bilhete de pernas com bloco same-game (Criar aposta dentro da simples/multipla).
+        if (aposta.Selecoes.Any(s => s.BlocoSameGame is not null))
+            return ApostarComPernas(aposta, bilheteId);
+
         // 2) Catalogo da casa: o mercado e o jogo de cada selecao vem do book, nunca do cliente.
         var vinculos = new List<SelectionLink>(aposta.Selecoes.Count);
         foreach (var s in aposta.Selecoes)
@@ -127,6 +131,7 @@ public sealed class BetAcceptanceService : IBetAcceptanceService
         var agora = _relogio.GetUtcNow();
         var selecoes = new List<BilheteSelecao>(aposta.Selecoes.Count);
         var oddTotal = 1m;
+        var oddsPorSelecao = new List<decimal>(aposta.Selecoes.Count);
         for (var i = 0; i < aposta.Selecoes.Count; i++)
         {
             var s = aposta.Selecoes[i];
@@ -143,9 +148,11 @@ public sealed class BetAcceptanceService : IBetAcceptanceService
 
             // A odd e os ids que valem sao os da casa; os ids de jogo e mercado do cliente sao ignorados.
             oddTotal *= preco.Odd;
+            oddsPorSelecao.Add(preco.Odd);
             var selecao = new BilheteSelecao(
                 vinculo.FixtureId.Value, vinculo.MarketId.Value, vinculo.SelectionId.Value, preco.Odd, preco.Version);
             // O bilhete congela o que o cliente viu: se desenha sozinho depois, mesmo sem o jogo no book.
+            selecao.RegistrarProbJustaAceite(preco!.ProbabilidadeJusta);
             selecao.Descrever(vinculo.Mandante, vinculo.Visitante, vinculo.Competicao, vinculo.NomeMercado, vinculo.RotuloSelecao,
                 AvaliadorMercado.LinhaDoTipo(AvaliadorMercado.TipoEOpcao(
                     vinculo.FixtureId.Value, vinculo.MarketId.Value, vinculo.SelectionId.Value).Tipo));
@@ -169,7 +176,7 @@ public sealed class BetAcceptanceService : IBetAcceptanceService
         }
 
         // 4) Risco: Recusar para aqui; Descarregar aceita, mas marca o bilhete para a mesa de risco.
-        var decisao = _risco.Avaliar(new BetContext(aposta, oddTotal));
+        var decisao = _risco.Avaliar(new BetContext(aposta, oddTotal, oddsPorSelecao));
         if (decisao.Resultado == RiskOutcome.Recusar)
             return Recusar(decisao.Motivo ?? "recusada pelo risco");
         var mesaDeRisco = decisao.Resultado == RiskOutcome.Descarregar;
@@ -254,6 +261,116 @@ public sealed class BetAcceptanceService : IBetAcceptanceService
         return Gravar(bilhete);
     }
 
+    /// <summary>Recusa de bilhete de pernas com duas pernas do mesmo jogo.</summary>
+    public static string MotivoJogoEmDuasPernas(string jogo)
+        => $"{PrefixoMotivoMesmoJogo}: {jogo} aparece em mais de uma perna. Junte as seleções desse jogo no Criar aposta ou remova uma.";
+
+    /// <summary>
+    /// Bilhete de PERNAS: uma aposta, um valor, odd total = PRODUTO das odds das pernas. Perna = selecao simples
+    /// (preco da casa, odd vista conferida como sempre) ou BLOCO same-game (selecoes com a mesma chave de bloco:
+    /// re-cotado pelo ICriarApostaPort, odd combinada vista conferida). Odd de qualquer perna diferente da vista
+    /// = a odd total mudou = "odd mudou". Um jogo so pode estar em UMA perna (simples ou bloco). O tipo e
+    /// automatico: 1 perna = Simples, 2+ = Multipla. Risco sobre a odd total.
+    /// </summary>
+    private PlacementResult ApostarComPernas(BetSlipInput aposta, Guid bilheteId)
+    {
+        var agora = _relogio.GetUtcNow();
+        var selecoes = new List<BilheteSelecao>(aposta.Selecoes.Count);
+        var jogos = new List<(string Jogo, string Descricao)>();
+        var vinculosAoVivo = new List<(SelectionLink Vinculo, BetSelectionInput Selecao)>();
+        var oddTotal = 1m;
+        var oddsPorSelecao = new List<decimal>();
+        var indiceBloco = 0;
+
+        // Pernas na ordem do pedido: cada bloco (pela chave) na posicao da sua primeira selecao.
+        var pernas = aposta.Selecoes
+            .Select((s, i) => (s, i))
+            .GroupBy(x => x.s.BlocoSameGame is { } k ? $"bloco:{k}" : $"simples:{x.i}")
+            .Select(g => g.Select(x => x.s).ToList())
+            .ToList();
+
+        foreach (var perna in pernas)
+        {
+            if (perna.Count >= 2) // bloco same-game (bloco de 1 selecao e uma perna simples)
+            {
+                if (_criarAposta is null)
+                    return Recusar("Criar Aposta indisponível");
+                var r = _criarAposta.Cotar(perna.Select(s => s.SelectionId).ToList());
+                if (r.Cotacao is not { } c)
+                    return Recusar(r.Motivo ?? "Criar Aposta recusado");
+                if (c.Inicio <= agora)
+                    return Recusar("jogo já começou");
+                if (perna.Select(s => s.OddBlocoVista).FirstOrDefault(o => o is not null) is not { } vista)
+                    return Recusar("informe a odd combinada do Criar aposta");
+                if (vista != c.Odd)
+                    return Recusar("odd mudou");
+
+                indiceBloco++;
+                foreach (var p in c.Pernas)
+                {
+                    var sel = new BilheteSelecao(c.Jogo.Value, p.MarketId.Value, p.SelectionId.Value, p.OddReferencia, 0);
+                    sel.Descrever(c.Mandante, c.Visitante, c.Competicao, p.NomeMercado, p.Rotulo, p.Linha);
+                    sel.DefinirPernaSameGame(indiceBloco, c.Modelo, c.Margem, c.Odd, c.OddBase);
+                    selecoes.Add(sel);
+                }
+                oddTotal *= c.Odd;
+                jogos.Add((c.Jogo.Value, c.Mandante is { } m && c.Visitante is { } v ? $"{m} x {v}" : c.Jogo.Value));
+                continue;
+            }
+
+            var s0 = perna[0];
+            if (_odds.ObterVinculo(s0.SelectionId) is not { } vinculo)
+                return Recusar("seleção indisponível");
+            if (!vinculo.AoVivo && vinculo.InicioJogo is { } inicio && inicio <= agora)
+                return Recusar("jogo já começou");
+            var preco = _odds.ObterPrecoAtual(s0.SelectionId);
+            if (ChecarPreco(vinculo, preco, s0.OddVista) is { } motivo)
+                return Recusar(motivo);
+
+            var selecao = new BilheteSelecao(vinculo.FixtureId.Value, vinculo.MarketId.Value, vinculo.SelectionId.Value, preco!.Odd, preco.Version);
+            selecao.RegistrarProbJustaAceite(preco!.ProbabilidadeJusta);
+            selecao.Descrever(vinculo.Mandante, vinculo.Visitante, vinculo.Competicao, vinculo.NomeMercado, vinculo.RotuloSelecao,
+                AvaliadorMercado.LinhaDoTipo(AvaliadorMercado.TipoEOpcao(
+                    vinculo.FixtureId.Value, vinculo.MarketId.Value, vinculo.SelectionId.Value).Tipo));
+            selecoes.Add(selecao);
+            oddTotal *= preco.Odd;
+            oddsPorSelecao.Add(preco.Odd);
+            jogos.Add((vinculo.FixtureId.Value,
+                vinculo.Mandante is { Length: > 0 } m2 && vinculo.Visitante is { Length: > 0 } v2 ? $"{m2} x {v2}" : vinculo.FixtureId.Value));
+            if (vinculo.AoVivo)
+                vinculosAoVivo.Add((vinculo, s0));
+        }
+
+        // Um jogo, uma perna: o que e do mesmo jogo vai junto no bloco same-game (correlacao precificada).
+        if (jogos.GroupBy(j => j.Jogo).FirstOrDefault(g => g.Count() > 1) is { } repetido)
+            return Recusar(MotivoJogoEmDuasPernas(repetido.First().Descricao));
+
+        // Ao vivo (so pernas simples: o bloco e pre-jogo): atraso de aceite e nova conferencia.
+        if (vinculosAoVivo.Count > 0)
+        {
+            _espera.Esperar(_atrasoAoVivo);
+            foreach (var (vinculo, s) in vinculosAoVivo)
+                if (ChecarPreco(vinculo, _odds.ObterPrecoAtual(s.SelectionId), s.OddVista) is { } motivo)
+                    return Recusar(motivo);
+        }
+
+        var tipo = pernas.Count == 1 ? BetType.Simples : BetType.Multipla;
+        var decisao = _risco.Avaliar(new BetContext(aposta with { Tipo = tipo }, oddTotal, oddsPorSelecao));
+        if (decisao.Resultado == RiskOutcome.Recusar)
+            return Recusar(decisao.Motivo ?? "recusada pelo risco");
+        var mesaDeRisco = decisao.Resultado == RiskOutcome.Descarregar;
+
+        if (!_carteira.TemCredito(aposta.Cliente, aposta.Valor))
+            return Recusar("crédito insuficiente");
+        _carteira.ReservarAposta(aposta.Cliente, aposta.Valor, $"aposta:{bilheteId}");
+
+        var bilhete = new Bilhete(
+            bilheteId, aposta.Cliente.Value, aposta.RequestId, tipo, aposta.Valor.Amount, oddTotal,
+            Math.Round(aposta.Valor.Amount * oddTotal, 2, MidpointRounding.AwayFromZero), mesaDeRisco,
+            mesaDeRisco ? decisao.Motivo : null, agora, selecoes);
+        return Gravar(bilhete);
+    }
+
     /// <summary>Mercado aberto, selecao com preco aberto e odd igual a vista; senao o motivo da recusa.</summary>
     private string? ChecarPreco(SelectionLink vinculo, Price? preco, decimal oddVista)
     {
@@ -270,6 +387,10 @@ public sealed class BetAcceptanceService : IBetAcceptanceService
     {
         if (aposta.Valor.Amount <= 0m)
             return "valor da aposta deve ser positivo";
+
+        // Bilhete de pernas (com bloco same-game): o tipo e automatico pelo numero de pernas.
+        if (aposta.Selecoes.Any(s => s.BlocoSameGame is not null))
+            return aposta.Tipo is BetType.Simples or BetType.Multipla ? null : "tipo de aposta não suportado";
 
         return aposta.Tipo switch
         {

@@ -235,6 +235,12 @@ public sealed class CriarApostaService : ICriarApostaPort
         var inv = o.Select(p => 1m / p!.Odd).ToArray();
         var soma = inv.Sum();
         var margem1x2 = Math.Max(0m, soma - 1m);
+        // Probabilidade justa: a que veio com o preco (a odd ja tem margem com inclinacao favorito-azarao, que o
+        // de-vig proporcional nao desfaz); sem ela (fonte que repassa odd), o de-vig proporcional do proprio 1x2.
+        var justas = o.All(p => p!.ProbabilidadeJusta is > 0m)
+            ? o.Select(p => p!.ProbabilidadeJusta!.Value).ToArray()
+            : inv.Select(x => x / soma).ToArray();
+        var somaJustas = justas.Sum();
 
         var linhas = new List<CalibracaoModeloGols.LinhaTotal>();
         foreach (var m in jogo.Mercados.Where(m => m.Aberto && m.Mercado.Tipo.StartsWith("total_gols_", StringComparison.Ordinal)))
@@ -243,14 +249,16 @@ public sealed class CriarApostaService : ICriarApostaPort
             var mais = m.Selecoes.FirstOrDefault(s => s.Selecao.Id.Value.EndsWith(":mais", StringComparison.Ordinal))?.Preco;
             var menos = m.Selecoes.FirstOrDefault(s => s.Selecao.Id.Value.EndsWith(":menos", StringComparison.Ordinal))?.Preco;
             if (mais is not { Estado: PriceState.Open } || menos is not { Estado: PriceState.Open } || mais.Odd <= 1m || menos.Odd <= 1m) continue;
-            var pMais = (1m / mais.Odd) / (1m / mais.Odd + 1m / menos.Odd);
+            var pMais = mais.ProbabilidadeJusta is > 0m && menos.ProbabilidadeJusta is > 0m
+                ? mais.ProbabilidadeJusta.Value / (mais.ProbabilidadeJusta.Value + menos.ProbabilidadeJusta.Value)
+                : (1m / mais.Odd) / (1m / mais.Odd + 1m / menos.Odd);
             linhas.Add(new((double)l, (double)pMais, l == 2.5m ? 1.0 : 0.5));
         }
         if (linhas.Count == 0) return null;
 
-        var chave = string.Join("|", o.Select(p => p!.Odd).Concat(linhas.SelectMany(x => new[] { (decimal)x.Linha, (decimal)x.PMais })));
+        var chave = string.Join("|", justas.Concat(linhas.SelectMany(x => new[] { (decimal)x.Linha, (decimal)x.PMais })));
         var modelo = _calibrados.GetOrAdd((jogo.Jogo.Id, chave), _ => CalibracaoModeloGols.Calibrar(
-            (double)(inv[0] / soma), (double)(inv[1] / soma), (double)(inv[2] / soma), linhas));
+            (double)(justas[0] / somaJustas), (double)(justas[1] / somaJustas), (double)(justas[2] / somaJustas), linhas));
         if (_calibrados.Count > 5000) _calibrados.Clear(); // jogos antigos: recalibra quando pedir de novo
         return (modelo, margem1x2);
     }

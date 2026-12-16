@@ -29,7 +29,7 @@ public sealed class OddsApiIoTests
     public OddsApiIoTests(ITestOutputHelper saida) => _saida = saida;
 
     // Futebol no formato de /odds da doc: Bet365 (ML, Double Chance, BTTS, Totals) e Betfair Exchange
-    // (ML, BTTS e Totals 2.5 com back/lay; SEM Double Chance).
+    // (ML, BTTS e Totals 2.5 com back/lay e volume casado acima do gate de liquidez; SEM Double Chance).
     private static string Futebol(string atualizadoBet365 = Recente, string atualizadoBetfair = Recente, string layHome = "2.22") => $$"""
     {
       "id": 61300001, "home": "Arsenal", "away": "Chelsea", "date": "2026-12-16T20:00:00Z", "status": "pending",
@@ -47,11 +47,11 @@ public sealed class OddsApiIoTests
         ],
         "Betfair Exchange": [
           {"name": "ML", "updatedAt": "{{atualizadoBetfair}}", "odds": [
-            {"home": "2.20", "layHome": "{{layHome}}", "draw": "3.55", "layDraw": "3.60", "away": "3.70", "layAway": "3.75"}]},
+            {"orderBook": {"marketMatched": 184000}, "home": "2.20", "layHome": "{{layHome}}", "draw": "3.55", "layDraw": "3.60", "away": "3.70", "layAway": "3.75"}]},
           {"name": "Both Teams To Score", "updatedAt": "{{atualizadoBetfair}}", "odds": [
-            {"yes": "1.86", "layYes": "1.88", "no": "2.12", "layNo": "2.16"}]},
+            {"orderBook": {"marketMatched": 2400}, "yes": "1.86", "layYes": "1.88", "no": "2.12", "layNo": "2.16"}]},
           {"name": "Totals", "updatedAt": "{{atualizadoBetfair}}", "odds": [
-            {"hdp": 2.5, "over": "2.02", "layOver": "2.04", "under": "1.96", "layUnder": "1.98"}]}
+            {"orderBook": {"marketMatched": 31000}, "hdp": 2.5, "over": "2.02", "layOver": "2.04", "under": "1.96", "layUnder": "1.98"}]}
         ]
       }
     }
@@ -70,21 +70,27 @@ public sealed class OddsApiIoTests
         return new ContextoMapeamento(Agora, o, o.Referencia.Niveis(), new HashSet<string>(invalidas, StringComparer.OrdinalIgnoreCase), NovoPrecificador());
     }
 
+    // Skew favorito-azarao DESLIGADO por padrao nestes testes: eles conferem a hierarquia/tier (margem de tier
+    // plana). O skew tem testes proprios (PrecificacaoFielTests) e um ponta-a-ponta aqui com o default.
     private static Precificador NovoPrecificador(Action<PrecificacaoOpcoes>? ajuste = null)
     {
-        var p = new PrecificacaoOpcoes();
+        var p = new PrecificacaoOpcoes { CoefSkewFavoritoAzarao = 0m };
         ajuste?.Invoke(p);
         return new Precificador(Options.Create(p));
     }
+
+    // Referencia do exchange sem profundidade: meio back/lay em PROBABILIDADE, normalizacao simples (sem Shin).
+    private static IReadOnlyList<decimal> MeioExchange(params (decimal Back, decimal Lay)[] sel)
+        => Devig.Normalizar(sel.Select(x => (1m / x.Back + 1m / x.Lay) / 2m).ToList(), MetodoDevig.Proporcional, 1m);
 
     private static decimal Odd(LoteOdds l, string selecao) => l.Precos.Single(p => p.SelectionId.Value == selecao).Odd;
 
     // ---------- mapeador ----------
 
     [Fact]
-    public void Futebol_da_doc_vira_1x2_dupla_chance_e_ambas_marcam_NATIVAS_e_totais_por_linha()
+    public void Futebol_da_doc_vira_1x2_dupla_chance_DERIVADA_ambas_marcam_e_totais_por_linha()
     {
-        var r = OddsApiIoMapeador.MontarLote([(Evento(Futebol()), Epl)], Ctx());
+        var r = OddsApiIoMapeador.MontarLote([(Evento(Futebol()), Epl)], Ctx(o => o.MercadosModelo = false));
         var l = r.Lote;
 
         var jogo = l.Jogos.Should().ContainSingle().Subject;
@@ -96,26 +102,23 @@ public sealed class OddsApiIoTests
         Esportes.DoJogo(jogo).Should().Be(Esportes.Futebol);
 
         l.Mercados.Select(m => m.Tipo).Should().BeEquivalentTo(
-            "1x2", "dupla_chance", "ambas_marcam", "total_gols_1.5", "total_gols_2.5", "total_gols_3.5");
+            "1x2", "dupla_chance", "empate_anula", "ambas_marcam", "total_gols_1.5", "total_gols_2.5", "total_gols_3.5");
         l.Selecoes.Where(s => s.MarketId.Value == "oi-61300001:dupla_chance").Select(s => s.Id.Value)
             .Should().Equal("oi-61300001:dupla_chance:1x", "oi-61300001:dupla_chance:12", "oi-61300001:dupla_chance:x2");
 
-        // Dupla chance NATIVA: de-vig da Double Chance da Bet365 (alvo 2), nao derivada do 1x2. Ancora de 1
-        // casa = varejo: margem do 1x2 (6%) + 2 pontos.
-        var dc = ReferenciaSemVig.DeVig([1.30m, 1.36m, 1.72m], 2m);
-        Odd(l, "oi-61300001:dupla_chance:1x").Should().Be(Precificador.OddComMargem(dc[0], 0.08m));
-        Odd(l, "oi-61300001:dupla_chance:x2").Should().Be(Precificador.OddComMargem(dc[2], 0.08m));
-        var derivada = TheOddsApi_DCDerivadaDoExchange();
-        Odd(l, "oi-61300001:dupla_chance:x2").Should().NotBe(derivada, "a DC desta fonte e nativa, nao sai do 1x2");
-
-        // 1x2 ancorado no Betfair (meio back/lay, de-vig) = tier sharp, margem 6%.
-        var ml = ReferenciaSemVig.DeVig([(2.20m + 2.22m) / 2, (3.55m + 3.60m) / 2, (3.70m + 3.75m) / 2]);
+        // 1x2 ancorado no Betfair (meio back/lay, normalizacao simples) = tier sharp, margem 6%.
+        var ml = MeioExchange((2.20m, 2.22m), (3.55m, 3.60m), (3.70m, 3.75m));
         Odd(l, "oi-61300001:1x2:casa").Should().Be(Precificador.OddComMargem(ml[0], 0.06m));
+
+        // Dupla chance DERIVADA do 1x2 justo mesmo com a nativa da Bet365 presente (que fica so como sanity-check).
+        Odd(l, "oi-61300001:dupla_chance:1x").Should().Be(Precificador.OddComMargem(ml[0] + ml[1], 0.06m));
+        Odd(l, "oi-61300001:dupla_chance:x2").Should().Be(Precificador.OddComMargem(ml[1] + ml[2], 0.06m));
 
         r.Ancoras.ToDictionary(a => a.Tipo, a => a.Fonte).Should().BeEquivalentTo(new Dictionary<string, string>
         {
             ["1x2"] = "exchange(Betfair Exchange)",
-            ["dupla_chance"] = "varejo(Bet365)",
+            ["dupla_chance"] = "exchange(Betfair Exchange) derivada do 1x2",
+            ["empate_anula"] = "exchange(Betfair Exchange) derivada do 1x2",
             ["ambas_marcam"] = "exchange(Betfair Exchange)",
             ["total_gols_1.5"] = "varejo(Bet365)",
             ["total_gols_2.5"] = "exchange(Betfair Exchange)",
@@ -145,7 +148,7 @@ public sealed class OddsApiIoTests
 
         // Probabilidades justas do 1x2 (ancorado no Betfair liquido = sharp): 1X = casa+empate, 12 = casa+fora,
         // X2 = empate+fora; margem da DC = a do 1x2 sharp (6%), base soma-2.
-        var ml = ReferenciaSemVig.DeVig([(2.20m + 2.22m) / 2, (3.55m + 3.60m) / 2, (3.70m + 3.75m) / 2]);
+        var ml = MeioExchange((2.20m, 2.22m), (3.55m, 3.60m), (3.70m, 3.75m));
         Odd(l, "oi-61300001:dupla_chance:1x").Should().Be(Precificador.OddComMargem(ml[0] + ml[1], 0.06m));
         Odd(l, "oi-61300001:dupla_chance:12").Should().Be(Precificador.OddComMargem(ml[0] + ml[2], 0.06m));
         Odd(l, "oi-61300001:dupla_chance:x2").Should().Be(Precificador.OddComMargem(ml[1] + ml[2], 0.06m));
@@ -182,16 +185,31 @@ public sealed class OddsApiIoTests
     }
 
     [Fact]
-    public void Com_DC_nativa_a_nativa_tem_prioridade_sobre_a_derivada()
+    public void Com_DC_nativa_a_publicada_continua_derivada_e_a_nativa_vira_sanity_check()
     {
         var r = OddsApiIoMapeador.MontarLote([(Evento(Futebol()), Epl)], Ctx());
-        var dc = ReferenciaSemVig.DeVig([1.30m, 1.36m, 1.72m], 2m);
-        var ml = ReferenciaSemVig.DeVig([(2.20m + 2.22m) / 2, (3.55m + 3.60m) / 2, (3.70m + 3.75m) / 2]);
+        var nativa = ReferenciaSemVig.DeVig([1.30m, 1.36m, 1.72m], 2m);
+        var ml = MeioExchange((2.20m, 2.22m), (3.55m, 3.60m), (3.70m, 3.75m));
+        var dc = new[] { ml[0] + ml[1], ml[0] + ml[2], ml[1] + ml[2] };
 
         r.Lote.Mercados.Count(m => m.Tipo == "dupla_chance").Should().Be(1);
-        Odd(r.Lote, "oi-61300001:dupla_chance:x2").Should().Be(Precificador.OddComMargem(dc[2], 0.08m))
-            .And.NotBe(Precificador.OddComMargem(ml[1] + ml[2], 0.06m));
+        Odd(r.Lote, "oi-61300001:dupla_chance:x2").Should().Be(Precificador.OddComMargem(dc[2], 0.06m))
+            .And.NotBe(Precificador.OddComMargem(nativa[2], 0.08m));
+        var a = r.Ancoras.Single(x => x.Tipo == "dupla_chance");
+        a.DerivadaDe1x2.Should().BeTrue();
+        a.DesvioNativa.Should().Be(Enumerable.Range(0, 3).Max(i => Math.Abs(dc[i] - nativa[i])));
+    }
+
+    // Sem 1x2, a DC nativa e o fallback (de-vig proporcional, alvo 2).
+    [Fact]
+    public void Sem_1x2_a_DC_nativa_e_o_fallback()
+    {
+        var semMl = Futebol().Replace("\"name\": \"ML\"", "\"name\": \"Outro\"");
+        var r = OddsApiIoMapeador.MontarLote([(Evento(semMl), Epl)], Ctx());
+        var nativa = ReferenciaSemVig.DeVig([1.30m, 1.36m, 1.72m], 2m);
+        Odd(r.Lote, "oi-61300001:dupla_chance:x2").Should().Be(Precificador.OddComMargem(nativa[2], 0.08m));
         r.Ancoras.Single(x => x.Tipo == "dupla_chance").DerivadaDe1x2.Should().BeFalse();
+        r.Lote.Mercados.Should().NotContain(m => m.Tipo == "empate_anula");
     }
 
     [Fact]
@@ -272,9 +290,9 @@ public sealed class OddsApiIoTests
     {
         var r = ReferenciaSemVig.Escolher([
             new("Bet365", [1.80m, 2.00m]),
-            new("Betfair Exchange", [2.00m, 1.96m], Lay: [2.02m, 1.98m])], Ref, Niveis)!;
+            new("Betfair Exchange", [2.00m, 1.96m], Lay: [2.02m, 1.98m], Casado: 5000m)], Ref, Niveis)!;
         r.Nivel.Should().Be(NivelReferencia.Exchange);
-        r.Probabilidades.Should().Equal(ReferenciaSemVig.DeVig([2.01m, 1.97m]));
+        r.Probabilidades.Should().Equal(MeioExchange((2.00m, 2.02m), (1.96m, 1.98m)));
     }
 
     [Theory]
@@ -357,7 +375,7 @@ public sealed class OddsApiIoTests
     public void Casa_down_ou_degradada_nao_ancora()
     {
         var r = OddsApiIoMapeador.MontarLote([(Evento(Futebol()), Epl)], Ctx(null, "Betfair Exchange"));
-        r.Ancoras.Should().OnlyContain(a => a.Fonte == "varejo(Bet365)");
+        r.Ancoras.Should().OnlyContain(a => a.Fonte.StartsWith("varejo(Bet365)") && a.Tier == TierAncora.Varejo);
 
         var nada = OddsApiIoMapeador.MontarLote([(Evento(Futebol()), Epl)], Ctx(null, "Betfair Exchange", "Bet365"));
         nada.Lote.Mercados.Should().BeEmpty();
@@ -397,8 +415,8 @@ public sealed class OddsApiIoTests
         multi.Should().HaveCount(3);
         multi.Select(p => Param(p.Query, "eventIds")!.Split(',').Length).Should().Equal(10, 10, 3);
         Param(multi[0].Query, "bookmakers").Should().Be("Bet365,Betfair Exchange");
-        Param(multi[0].Query, "markets").Should().Be("ML,Double Chance,Both Teams To Score,Totals,Spread,"
-            + "Corners Totals,Corners Spread,Bookings Totals,Bookings Spread", "cauda longa entra com LiquidacaoExterna (padrao)");
+        Param(multi[0].Query, "markets").Should().Be("ML,Double Chance,Both Teams To Score,Totals,Spread,European Handicap,"
+            + "Corners Totals,Corners Spread,Bookings Totals,Bookings Spread,ML HT,Totals HT,ML 2H,Totals 2H,Both Teams To Score HT,Half Time / Full Time", "cauda longa entra com LiquidacaoExterna (padrao)");
         lote.Jogos.Should().HaveCount(22, "o ausente (X-Missing-Event-Ids) nao volta");
         api.Logs.Mensagens.Should().Contain(m => m.Contains("1 ausentes"));
         cliente.CotaAtual!.Restante.Should().Be(4900);
@@ -500,8 +518,9 @@ public sealed class OddsApiIoTests
         var detalhe = api.Logs.Entradas.Where(e => e.Categoria == OddsApiIoFeedSource.LogAncoras).ToList();
         detalhe.Should().OnlyContain(e => e.Nivel == LogLevel.Debug);
         detalhe.Select(e => e.Mensagem).Should().Contain(m => m.StartsWith("odds-api.io: mercado oi-61300001:1x2 ancorado por exchange(Betfair Exchange), tier Sharp, margem 0.06"));
-        detalhe.Select(e => e.Mensagem).Should().Contain(m => m.StartsWith("odds-api.io: mercado oi-61300001:dupla_chance ancorado por varejo(Bet365), tier Varejo, margem 0.08"));
-        api.Logs.Mensagens.Should().Contain(m => m.Contains("exchange=3") && m.Contains("varejo=3") && m.Contains("sharp > exchange > mediana > unica"));
+        detalhe.Select(e => e.Mensagem).Should().Contain(m => m.StartsWith("odds-api.io: mercado oi-61300001:dupla_chance ancorado por exchange(Betfair Exchange) derivada do 1x2, tier Sharp, margem 0.06"));
+        detalhe.Select(e => e.Mensagem).Should().Contain(m => m.StartsWith("odds-api.io: mercado oi-61300001:placar_exato ancorado por exchange(Betfair Exchange) via modelo de gols, tier Sharp, margem 0.12"));
+        api.Logs.Mensagens.Should().Contain(m => m.Contains("exchange=") && m.Contains("sharp > exchange > mediana > unica"));
     }
 
     // ---------- ligas ----------

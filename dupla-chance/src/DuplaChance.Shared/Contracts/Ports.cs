@@ -24,7 +24,9 @@ public sealed record RiskDecision(RiskOutcome Resultado, string? Motivo = null)
     public static RiskDecision Descarregar(string motivo) => new(RiskOutcome.Descarregar, motivo);
 }
 
-public sealed record BetContext(BetSlipInput Aposta, decimal OddTotal);
+/// <param name="OddsPorSelecao">ADITIVO: odd (da casa) de cada selecao avulsa do bilhete, para o limite por selecao.
+/// Null = nao informado (o limite por selecao nao se aplica). Bloco same-game nao entra: a odd dele e combinada.</param>
+public sealed record BetContext(BetSlipInput Aposta, decimal OddTotal, IReadOnlyList<decimal>? OddsPorSelecao = null);
 
 /// <summary>
 /// Modulo de Risco. Tres vereditos: Recusar (passou de um limite duro), Descarregar (aceitavel,
@@ -198,4 +200,27 @@ public sealed record ResultadoCriarAposta(CotacaoCriarAposta? Cotacao, string? M
 public interface ICriarApostaPort
 {
     ResultadoCriarAposta Cotar(IReadOnlyList<SelectionId> pernas);
+}
+
+// ===== ADITIVO (CLV): probabilidade justa de FECHAMENTO de uma selecao (o ultimo preco pre-jogo antes do inicio). =====
+
+/// <summary>
+/// Fechamento (closing line) por selecao: a probabilidade justa (sem margem) do ultimo preco PRE-JOGO publicado antes
+/// do inicio do jogo. Null = desconhecido (fonte que nao publica prob. justa, ou processo reiniciado depois do inicio).
+/// </summary>
+public interface IFechamentoPort
+{
+    decimal? ProbabilidadeJustaDeFechamento(SelectionId selecao);
+}
+
+/// <summary>Linha de fechamento do CLV: prob. justa do ultimo preco pre-jogo de uma selecao, congelada no inicio do jogo.</summary>
+public sealed record FechamentoSelecao(SelectionId Selecao, MarketId Mercado, FixtureId Jogo, decimal ProbJusta, DateTimeOffset InicioJogo);
+
+/// <summary>
+/// Captura do fechamento para persistir (CLV duravel): as linhas de fechamento dos jogos que JA comecaram (inicio &lt;=
+/// agora), cujo valor nao muda mais (preco ao vivo nao altera o fechamento). Quem persiste grava uma vez por selecao.
+/// </summary>
+public interface ICapturaFechamentoPort
+{
+    IReadOnlyList<FechamentoSelecao> FechamentosDeJogosIniciados(DateTimeOffset agora);
 }

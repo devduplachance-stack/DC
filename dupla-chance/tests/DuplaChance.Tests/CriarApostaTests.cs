@@ -268,9 +268,11 @@ public sealed class CriarApostaTests : IDisposable
 
     // ---------- 4) aceite e liquidacao como unidade ----------
 
+    private readonly ParametrosRisco _risco = new();
+
     private BetAcceptanceService Aceitacao() => new(
         _bancoBilhetes.Db, new ContaConsulta(_bancoCarteira.Db), new PriceBookOddsPort(_book, _ajuste),
-        new RiskEvaluator(Options.Create(new ParametrosRisco())), _carteira, _relogio, criarAposta: _servico);
+        new RiskEvaluator(Options.Create(_risco)), _carteira, _relogio, criarAposta: _servico);
 
     private PlacementResult Apostar(decimal valor, decimal? oddVista, params string[] ids)
         => Aceitacao().Apostar(new BetSlipInput(
@@ -280,10 +282,10 @@ public sealed class CriarApostaTests : IDisposable
 
     private decimal Saldo() => _carteira.SaldoDisponivel(_cliente).Amount;
 
-    private Bilhete Liquidar(int casa, int fora)
+    private Bilhete Liquidar(int casa, int fora, string jogo = "fla-cor")
     {
         new LiquidacaoService(_bancoBilhetes.NovoContexto(), new WalletService(_bancoCarteira.NovoContexto()))
-            .LiquidarJogo(new JogoEncerrado(new FixtureId("fla-cor"), casa, fora, StatusEncerramento.Encerrado), _relogio.Agora.AddHours(5));
+            .LiquidarJogo(new JogoEncerrado(new FixtureId(jogo), casa, fora, StatusEncerramento.Encerrado), _relogio.Agora.AddHours(5));
         return _bancoBilhetes.NovoContexto().Bilhetes.Include(b => b.Selecoes).Single();
     }
 
@@ -391,5 +393,208 @@ public sealed class CriarApostaTests : IDisposable
         var b = Liquidar(2, 0);
         b.Status.Should().Be(StatusBilhete.Ganho);
         b.ValorPago.Should().Be(Math.Round(10m * odd, 2));
+    }
+
+    // ---------- 5) bilhete de PERNAS: simples + blocos same-game numa aposta so ----------
+
+    private static readonly string[] BlocoFla = ["fla-cor:1x2:casa", "fla-cor:total_gols_2.5:mais"];
+    private const string PalCasa = "pal-sao:1x2:casa";
+
+    private decimal OddBook(string id) => _book.ObterPreco(S(id))!.Odd;
+
+    /// <summary>Pernas: ("bloco", ids, odd vista do bloco) ou ("simples", [id], odd vista).</summary>
+    private PlacementResult ApostarPernas(decimal valor, BetType tipo, params (string? Bloco, string[] Ids, decimal Odd)[] pernas)
+        => Aceitacao().Apostar(new BetSlipInput(
+            _cliente, tipo,
+            pernas.SelectMany(p => p.Ids.Select(id => new BetSelectionInput(
+                new FixtureId(id[..id.IndexOf(':')]), new MarketId(id[..id.LastIndexOf(':')]), S(id),
+                p.Bloco is null ? p.Odd : 1m, 1, p.Bloco, p.Bloco is null ? null : p.Odd))).ToList(),
+            new Money(valor), $"req-{Guid.NewGuid():N}"));
+
+    [Fact]
+    public void Teto_de_pagamento_barra_o_Criar_Aposta_e_o_bilhete_de_pernas_com_mensagem_clara()
+    {
+        _risco.TetoRetornoPorBilhete = 20m; // teto baixo para o teste: odds ~3+ x 10 passam de 20
+        var ids = new[] { "fla-cor:1x2:casa", "fla-cor:total_gols_2.5:mais" };
+        var sgm = Apostar(10m, Cotar(ids).Odd, ids);
+        sgm.Status.Should().Be(PlacementStatus.Recusada);
+        sgm.Motivo.Should().Contain("acima do teto de pagamento").And.Contain("aposte no máximo");
+
+        var bloco = Cotar(BlocoFla).Odd;
+        var pernas = ApostarPernas(10m, BetType.Multipla, ("fla-cor", BlocoFla, bloco), (null, [PalCasa], OddBook(PalCasa)));
+        pernas.Status.Should().Be(PlacementStatus.Recusada);
+        pernas.Motivo.Should().Contain("acima do teto de pagamento");
+
+        _risco.TetoRetornoPorBilhete = 50_000m;
+        _risco.TetoOddCombinada = 2m;
+        Apostar(10m, Cotar(ids).Odd, ids).Motivo.Should().Contain("odd combinada").And.Contain("teto de pagamento (2)");
+        Saldo().Should().Be(500m);
+    }
+
+    [Fact]
+    public void Pernas_odd_total_e_o_produto_das_pernas_com_o_bloco_na_odd_combinada()
+    {
+        var bloco = Cotar(BlocoFla).Odd;
+        var simples = OddBook(PalCasa);
+
+        var r = ApostarPernas(10m, BetType.Multipla, ("fla-cor", BlocoFla, bloco), (null, [PalCasa], simples));
+
+        r.Status.Should().Be(PlacementStatus.Aceita);
+        r.OddTotal.Should().Be(bloco * simples);
+        r.RetornoPossivel.Should().Be(new Money(Math.Round(10m * bloco * simples, 2, MidpointRounding.AwayFromZero)));
+        Saldo().Should().Be(490m);
+
+        var b = _bancoBilhetes.NovoContexto().Bilhetes.Include(x => x.Selecoes).Single();
+        b.Tipo.Should().Be(BetType.Multipla);
+        b.Selecoes.Where(x => x.PernaSameGame == 1).Select(x => x.SelectionId).Should().BeEquivalentTo(BlocoFla);
+        b.Selecoes.Where(x => x.PernaSameGame == 1).Should().OnlyContain(x => x.OddPerna == bloco && x.ModeloPerna != null);
+        b.Selecoes.Single(x => x.PernaSameGame == null).SelectionId.Should().Be(PalCasa);
+    }
+
+    [Fact]
+    public void Pernas_rotulo_automatico_um_bloco_so_e_Simples()
+    {
+        var r = ApostarPernas(10m, BetType.Multipla, ("fla-cor", BlocoFla, Cotar(BlocoFla).Odd));
+        r.Status.Should().Be(PlacementStatus.Aceita);
+        _bancoBilhetes.NovoContexto().Bilhetes.Single().Tipo.Should().Be(BetType.Simples);
+    }
+
+    [Fact]
+    public void Pernas_odd_do_bloco_ou_da_simples_diferente_da_vista_e_odd_mudou()
+    {
+        var bloco = Cotar(BlocoFla).Odd;
+        var simples = OddBook(PalCasa);
+        ApostarPernas(10m, BetType.Multipla, ("fla-cor", BlocoFla, bloco + 0.05m), (null, [PalCasa], simples)).Motivo.Should().Be("odd mudou");
+        ApostarPernas(10m, BetType.Multipla, ("fla-cor", BlocoFla, bloco), (null, [PalCasa], simples + 0.05m)).Motivo.Should().Be("odd mudou");
+
+        // O book mexe no 1x2 do jogo do bloco: a re-cotacao muda a odd do bloco -> odd mudou.
+        _book.Atualizar(new LoteOdds([], [], [], [new Price(S("fla-cor:1x2:casa"), OddBook("fla-cor:1x2:casa") + 0.20m, PriceState.Open, 2, _relogio.Agora)]), _relogio.Agora);
+        Cotar(BlocoFla).Odd.Should().NotBe(bloco);
+        ApostarPernas(10m, BetType.Multipla, ("fla-cor", BlocoFla, bloco), (null, [PalCasa], simples)).Motivo.Should().Be("odd mudou");
+
+        Saldo().Should().Be(500m);
+        _bancoBilhetes.NovoContexto().Bilhetes.Should().BeEmpty();
+    }
+
+    [Fact]
+    public void Pernas_um_jogo_so_pode_estar_em_uma_perna_e_o_bloco_segue_o_escopo_do_Criar_aposta()
+    {
+        var bloco = Cotar(BlocoFla).Odd;
+        ApostarPernas(10m, BetType.Multipla, ("fla-cor", BlocoFla, bloco), (null, ["fla-cor:ambas_marcam:sim"], 1.85m))
+            .Motivo.Should().Be(BetAcceptanceService.MotivoJogoEmDuasPernas("Flamengo x Corinthians"));
+        ApostarPernas(10m, BetType.Multipla, ("fla-cor", ["fla-cor:1x2:casa", "fla-cor:escanteios_9.5:mais"], 3m), (null, [PalCasa], OddBook(PalCasa)))
+            .Motivo.Should().Contain("não entra no Criar Aposta");
+        Saldo().Should().Be(500m);
+    }
+
+    [Fact]
+    public void Pernas_risco_e_avaliado_sobre_a_odd_total()
+    {
+        var bloco = Cotar(BlocoFla).Odd;
+        var simples = OddBook(PalCasa);
+        _risco.TetoOddCombinada = bloco * simples - 0.5m; // cada perna passa; o produto nao
+        ApostarPernas(10m, BetType.Multipla, ("fla-cor", BlocoFla, bloco), (null, [PalCasa], simples))
+            .Status.Should().NotBe(PlacementStatus.Aceita);
+    }
+
+    private (decimal Bloco, decimal Simples) ApostarBlocoMaisSimples(string[] bloco, string simples)
+    {
+        var (oddBloco, oddSimples) = (Cotar(bloco).Odd, OddBook(simples));
+        ApostarPernas(10m, BetType.Multipla, ("fla-cor", bloco, oddBloco), (null, [simples], oddSimples)).Status.Should().Be(PlacementStatus.Aceita);
+        return (oddBloco, oddSimples);
+    }
+
+    [Fact]
+    public void Pernas_ganha_so_se_todas_ganham_e_nao_paga_em_dobro()
+    {
+        var (bloco, simples) = ApostarBlocoMaisSimples(BlocoFla, PalCasa);
+
+        Liquidar(2, 1).Status.Should().Be(StatusBilhete.Aberto, "falta a perna do Palmeiras");
+        var b = Liquidar(1, 0, "pal-sao");
+        var premio = Math.Round(10m * bloco * simples, 2, MidpointRounding.AwayFromZero);
+        b.Status.Should().Be(StatusBilhete.Ganho);
+        b.ValorPago.Should().Be(premio);
+        Saldo().Should().Be(490m + premio);
+
+        Liquidar(1, 0, "pal-sao");
+        Liquidar(2, 1);
+        Saldo().Should().Be(490m + premio, "premio:{bilhete} uma vez so");
+    }
+
+    [Fact]
+    public void Pernas_mercado_perdido_no_bloco_perde_o_bilhete_na_hora()
+    {
+        ApostarBlocoMaisSimples(BlocoFla, PalCasa);
+        var b = Liquidar(1, 0); // casa ganha, mas o over perde: o bloco perde, mesmo com o Palmeiras pendente
+        b.Status.Should().Be(StatusBilhete.Perdido);
+        b.ValorPago.Should().Be(0m);
+        Saldo().Should().Be(490m);
+    }
+
+    [Fact]
+    public void Pernas_simples_perdida_perde_o_bilhete_mesmo_com_o_bloco_pendente()
+    {
+        ApostarBlocoMaisSimples(BlocoFla, PalCasa);
+        Liquidar(0, 1, "pal-sao").Status.Should().Be(StatusBilhete.Perdido);
+    }
+
+    [Fact]
+    public void Pernas_mercado_anulado_no_bloco_reprecifica_o_bloco_nas_restantes()
+    {
+        string[] bloco = ["fla-cor:handicap_-1:casa", "fla-cor:total_gols_1.5:mais"];
+        var c = Cotar(bloco);
+        var (_, simples) = ApostarBlocoMaisSimples(bloco, PalCasa);
+
+        Liquidar(2, 1); // handicap -1 devolve; over 1.5 ganha
+        var b = Liquidar(1, 0, "pal-sao");
+
+        var reprecificada = Math.Min(c.Odd, Math.Round(
+            ModeloGols.OddComMargem(ModeloGols.Mais(ModeloGols.Matriz(c.Modelo), 1.5), c.Margem) * (c.Odd / c.OddBase), 2, MidpointRounding.AwayFromZero));
+        reprecificada.Should().BeLessThan(c.Odd);
+        b.Status.Should().Be(StatusBilhete.Ganho);
+        b.ValorPago.Should().Be(Math.Round(10m * reprecificada * simples, 2, MidpointRounding.AwayFromZero));
+    }
+
+    [Fact]
+    public void Pernas_bloco_todo_anulado_entra_com_fator_1()
+    {
+        var (_, simples) = ApostarBlocoMaisSimples(["fla-cor:handicap_-1:casa", "fla-cor:total_gols_3:mais"], PalCasa);
+        Liquidar(2, 1); // os dois devolvem
+        var b = Liquidar(1, 0, "pal-sao");
+        b.Status.Should().Be(StatusBilhete.Ganho);
+        b.ValorPago.Should().Be(Math.Round(10m * simples, 2, MidpointRounding.AwayFromZero));
+    }
+
+    [Fact]
+    public void Pernas_todas_anuladas_devolvem_o_valor()
+    {
+        ApostarBlocoMaisSimples(["fla-cor:handicap_-1:casa", "fla-cor:total_gols_3:mais"], "pal-sao:total_gols_3:mais");
+        Liquidar(2, 1);
+        var b = Liquidar(2, 1, "pal-sao");
+        b.Status.Should().Be(StatusBilhete.Devolvido);
+        b.ValorPago.Should().Be(10m);
+        Saldo().Should().Be(500m);
+    }
+
+    [Fact]
+    public void Pernas_calculo_puro_bloco_como_unidade()
+    {
+        // Sem banco: o CalculoPernas resolve cada bloco e multiplica as pernas.
+        var b = new Bilhete(Guid.NewGuid(), Guid.NewGuid(), "r", BetType.Multipla, 10m, 6m, 60m, false, null, _relogio.Agora,
+        [
+            Sel("fla-cor:1x2:casa", 1, 3m), Sel("fla-cor:total_gols_2.5:mais", 1, 3m), Sel("pal-sao:1x2:casa", null, 2m),
+        ]);
+        CalculoPernas.Pernas(b).Should().HaveCount(2);
+        CalculoPernas.Calcular(b).Status.Should().Be(StatusBilhete.Aberto);
+
+        foreach (var s in b.Selecoes) s.Apurar(ResultadoSelecao.Ganha, null);
+        CalculoPernas.Calcular(b).Should().Be((StatusBilhete.Ganho, 60m));
+
+        static BilheteSelecao Sel(string id, int? bloco, decimal odd)
+        {
+            var s = new BilheteSelecao(id[..id.IndexOf(':')], id[..id.LastIndexOf(':')], id, bloco is null ? odd : 1.5m, 0);
+            if (bloco is { } k) s.DefinirPernaSameGame(k, Verdadeiro, 0.09m, odd, odd);
+            return s;
+        }
     }
 }

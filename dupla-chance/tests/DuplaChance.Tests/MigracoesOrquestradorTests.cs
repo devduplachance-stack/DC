@@ -28,6 +28,9 @@ public sealed class MigracoesOrquestradorTests
         db.GetService<IMigrationsModelDiffer>().GetDifferences(snapshot.GetRelationalModel(), atual.GetRelationalModel())
             .Should().BeEmpty("toda mudanca de modelo precisa de migracao");
         db.Database.GetMigrations().Should().Contain(m => m.EndsWith("_LiquidacaoExternaPersistida"))
-            .And.Contain(m => m.EndsWith("_CriarAposta"));
+            .And.Contain(m => m.EndsWith("_CriarAposta"))
+            .And.Contain(m => m.EndsWith("_PernasSameGame"))
+            .And.Contain(m => m.EndsWith("_ClvSelecoes"))
+            .And.Contain(m => m.EndsWith("_FechamentoClv"));
     }
 }

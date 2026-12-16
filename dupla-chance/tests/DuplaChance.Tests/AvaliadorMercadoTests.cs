@@ -299,7 +299,6 @@ public sealed class AvaliadorMercadoTests
     [InlineData("escanteios_9.5", "mais")]  // mercado desconhecido
     [InlineData("1x2", "talvez")]          // opcao desconhecida
     [InlineData("total_gols_x", "mais")]   // linha invalida
-    [InlineData("placar_exato", "outro")]
     public void Fora_de_escopo_e_devolvida_e_sinalizada(string tipo, string opcao)
     {
         var (r, foraDeEscopo) = AvaliadorMercado.Padrao.Avaliar(tipo, opcao, new PlacarFinal(2, 1));

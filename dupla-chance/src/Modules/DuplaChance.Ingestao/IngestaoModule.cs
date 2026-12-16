@@ -31,6 +31,10 @@ public sealed class IngestaoModule : IModule
     {
         services.TryAddSingleton(TimeProvider.System);
         services.AddSingleton<PriceBook>();
+        // CLV: prob. justa de fechamento (ultimo preco pre-jogo) para a liquidacao gravar no bilhete.
+        services.AddSingleton<FechamentoPriceBook>();
+        services.AddSingleton<IFechamentoPort>(sp => sp.GetRequiredService<FechamentoPriceBook>());
+        services.AddSingleton<ICapturaFechamentoPort>(sp => sp.GetRequiredService<FechamentoPriceBook>());
         // IAjusteOddsPort (fator global do admin) vem do BackOffice: sem ele a API nao sobe, de proposito.
         services.AddSingleton<PriceBookOddsPort>();
         services.AddSingleton<IOddsIngestionPort>(sp => sp.GetRequiredService<PriceBookOddsPort>());

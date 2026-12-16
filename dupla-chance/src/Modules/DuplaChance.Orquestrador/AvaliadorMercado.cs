@@ -129,7 +129,10 @@ public sealed class AvaliadorMercado
 /// <summary>
 /// Mercados decididos so pelo placar final, em gols ou pontos (a regra e a mesma):
 /// 1x2, dupla_chance, ambas_marcam, total_gols_{L} / total_pontos_{L}, handicap_{L do mandante},
-/// faixa_gols, placar_exato ("{casa}-{fora}") e vencedor (2 vias, sem empate).
+/// faixa_gols, placar_exato ("{casa}-{fora}" ou "outro"), vencedor (2 vias, sem empate) e os derivados de gols de
+/// ModeloGols.DesfechoMercado (empate_anula, total_casa_/total_fora_, sem_sofrer_*, par_impar, gols_exatos,
+/// margem_vitoria, times_marcam, hcp_europeu_). primeiro_marcar/ultimo_marcar: so quando o placar decide (0-0 ou um
+/// time so marcou); com os dois marcando, fora de escopo -> liquidacao externa (grade) ou gerente.
 /// Totais e handicaps aceitam linha inteira, meia (.5) e de quarto (.25/.75): a de quarto divide o stake
 /// nas duas meias-linhas vizinhas (-0.75 = -0.5 e -1.0; 2.25 = 2.0 e 2.5) e soma as metades.
 /// </summary>
@@ -137,7 +140,8 @@ public sealed class AvaliadorPorPlacar : IAvaliadorMercado
 {
     // Os mais longos primeiro: "handicap_games_-1.5" tambem comeca com "handicap_".
     internal static readonly string[] PrefixosComLinha =
-        ["total_gols_", "total_pontos_", AvaliadorTenis.PrefixoTotal, AvaliadorTenis.PrefixoHandicap, "handicap_"];
+        ["total_gols_", "total_pontos_", AvaliadorTenis.PrefixoTotal, AvaliadorTenis.PrefixoHandicap, "handicap_",
+         "total_casa_", "total_fora_", "hcp_europeu_", "primeiro_tempo_total_", "segundo_tempo_total_"];
 
     public ResultadoSelecao? Avaliar(string tipo, string opcao, PlacarFinal p)
     {
@@ -169,10 +173,22 @@ public sealed class AvaliadorPorPlacar : IAvaliadorMercado
             ("vencedor", "casa") => p.Casa == p.Fora ? ResultadoSelecao.Devolvida : ResultadoSelecao.De(p.Casa > p.Fora),
             ("vencedor", "fora") => p.Casa == p.Fora ? ResultadoSelecao.Devolvida : ResultadoSelecao.De(p.Fora > p.Casa),
 
-            ("placar_exato", _) => PlacarExato(opcao, p),
-            _ => null,
+            ("placar_exato", _) => PlacarExato(opcao, p) ?? De(ModeloGols.DesfechoMercado(tipo, opcao, p.Casa, p.Fora)),
+            ("primeiro_marcar" or "ultimo_marcar", _) => De(ModeloGols.DesfechoPrimeiroUltimo(opcao, p.Casa, p.Fora)),
+            // Mercados de gols derivados (empate anula, total do time, sem sofrer gol, par/impar, gols exatos, margem,
+            // quais times marcam, handicap europeu, placar "outro"): a MESMA funcao que os precifica pelo modelo.
+            _ => De(ModeloGols.DesfechoMercado(tipo, opcao, p.Casa, p.Fora)),
         };
     }
+
+    /// <summary>Desfecho do modelo -> resultado; null (nao decidivel pelo placar) segue null.</summary>
+    private static ResultadoSelecao? De(DesfechoPerna? d) => d switch
+    {
+        DesfechoPerna.Ganha => ResultadoSelecao.Ganha,
+        DesfechoPerna.Perde => ResultadoSelecao.Perdida,
+        DesfechoPerna.Devolve => ResultadoSelecao.Devolvida,
+        _ => null,
+    };
 
     /// <summary>Linha invariante ("2.5", "-1.5", "+1.0", "220.5", "-0.75"); null se nao for numero.</summary>
     internal static decimal? Linha(string texto)

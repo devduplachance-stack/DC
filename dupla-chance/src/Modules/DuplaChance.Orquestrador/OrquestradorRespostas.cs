@@ -49,7 +49,9 @@ public sealed record BilheteSelecaoResposta(
     string? Resultado = null, int? PlacarCasa = null, int? PlacarFora = null,
     string? Mandante = null, string? Visitante = null, string? Competicao = null,
     string? NomeMercado = null, string? RotuloSelecao = null, decimal? Linha = null, bool AguardandoManual = false,
-    string? EncerramentoJogo = null);
+    string? EncerramentoJogo = null,
+    int? PernaSameGame = null,  // aditivo: bloco same-game (Criar aposta) a que a selecao pertence; null = perna simples
+    decimal? OddPerna = null);  // aditivo: odd combinada do bloco
 
 /// <summary>Estado do bilhete depois da liquidacao. Liquidou = false quando ja estava liquidado.</summary>
 public sealed record LiquidacaoResposta(

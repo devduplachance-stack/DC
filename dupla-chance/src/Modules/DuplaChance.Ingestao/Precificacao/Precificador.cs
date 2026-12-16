@@ -21,6 +21,16 @@ public enum FamiliaMercado
     Escanteios,
     Cartoes,
     Props,
+    /// <summary>Empate anula (derivado do 1x2 justo): sem margem propria = a do 1x2.</summary>
+    EmpateAnula,
+    /// <summary>Placar exato (modelo de gols).</summary>
+    PlacarExato,
+    /// <summary>Exoticos de gols pelo modelo: total do time, sem sofrer gol, par/impar, gols exatos, faixa, margem, quem marca, 1o/ultimo a marcar.</summary>
+    GolsDerivados,
+    /// <summary>Mercados de tempo (1o/2o tempo, intervalo/final): varejo Shin, liquidados pelo grade.</summary>
+    Tempo,
+    /// <summary>Handicap europeu (3 vias): varejo Shin, liquidado pelo placar.</summary>
+    HandicapEuropeu,
 }
 
 /// <summary>Qualidade da ancora da referencia sem vig: sharp (ON Sharp, Betfair liquido, mediana de 2+) ou varejo (1 casa so).</summary>
@@ -46,7 +56,11 @@ public sealed class PrecificacaoOpcoes
         [FamiliaMercado.Escanteios] = 0.09m,
         [FamiliaMercado.Cartoes] = 0.09m,
         [FamiliaMercado.Props] = 0.10m,
-        // DuplaChance: sem entrada = a margem efetiva do Resultado3Vias (mesma margem, base soma-2).
+        [FamiliaMercado.PlacarExato] = 0.12m,
+        [FamiliaMercado.GolsDerivados] = 0.07m,
+        [FamiliaMercado.Tempo] = 0.08m,
+        [FamiliaMercado.HandicapEuropeu] = 0.07m,
+        // DuplaChance e EmpateAnula: sem entrada = a margem do Resultado3Vias (derivados do 1x2 justo).
     };
 
     /// <summary>Override da margem sharp por familia (nome do enum, ex.: "Escanteios": 0.08).</summary>
@@ -59,6 +73,16 @@ public sealed class PrecificacaoOpcoes
     public decimal PenalidadeVarejo { get; set; } = 0.02m;
 
     public decimal OddMinima { get; set; } = 1.01m;
+
+    /// <summary>De-vig das casas (Shin por padrao; Potencia ou Proporcional).</summary>
+    public MetodoDevig MetodoDevig { get; set; } = MetodoDevig.Shin;
+
+    /// <summary>
+    /// Inclinacao favorito-azarao: margem da selecao = margem do tier + Coef x ln(0.5 / p). Em p = 0.5 nao muda nada;
+    /// azarao paga mais (0.015: p = 0.10 ganha +2.4 pontos), favorito um pouco menos (p = 0.90: -0.9 ponto).
+    /// 0 = margem plana. Piso: metade da margem do tier.
+    /// </summary>
+    public decimal CoefSkewFavoritoAzarao { get; set; } = 0.015m;
 }
 
 /// <summary>
@@ -67,11 +91,17 @@ public sealed class PrecificacaoOpcoes
 /// </summary>
 public interface IPrecificador
 {
-    /// <summary>Margem aplicada (familia x tier).</summary>
+    /// <summary>Margem do tier (familia x tier): a que vale em p = 0.5.</summary>
     decimal Margem(FamiliaMercado familia, TierAncora tier);
 
-    /// <summary>Odd ofertada BASE (antes do fator global): 1 / (p x (1 + margem)), 2 casas para baixo, minimo OddMinima.</summary>
+    /// <summary>Margem da SELECAO: a do tier + a inclinacao favorito-azarao (decrescente em p).</summary>
+    decimal MargemEfetiva(decimal probabilidadeJusta, FamiliaMercado familia, TierAncora tier);
+
+    /// <summary>Odd ofertada BASE (antes do fator global): 1 / (p x (1 + margem efetiva)), 2 casas para baixo, minimo OddMinima.</summary>
     decimal Ofertar(decimal probabilidadeJusta, FamiliaMercado familia, TierAncora tier);
+
+    /// <summary>Metodo de de-vig das casas.</summary>
+    MetodoDevig Metodo { get; }
 }
 
 public sealed class Precificador : IPrecificador
@@ -83,7 +113,7 @@ public sealed class Precificador : IPrecificador
     public decimal Margem(FamiliaMercado familia, TierAncora tier)
     {
         // Dupla chance: margem propria se configurada; senao a do 1x2 (mesmo tier).
-        if (familia == FamiliaMercado.DuplaChance && !Configurada(familia, tier))
+        if (familia is FamiliaMercado.DuplaChance or FamiliaMercado.EmpateAnula && !Configurada(familia, tier))
             return Margem(FamiliaMercado.Resultado3Vias, tier);
 
         if (tier == TierAncora.Varejo && (_o.MargensVarejo ?? new()).TryGetValue(familia.ToString(), out var varejo))
@@ -99,8 +129,19 @@ public sealed class Precificador : IPrecificador
         => (_o.Margens ?? new()).ContainsKey(familia.ToString())
            || (tier == TierAncora.Varejo && (_o.MargensVarejo ?? new()).ContainsKey(familia.ToString()));
 
+    public MetodoDevig Metodo => _o.MetodoDevig;
+
+    public decimal MargemEfetiva(decimal probabilidadeJusta, FamiliaMercado familia, TierAncora tier)
+    {
+        var tierMargem = Margem(familia, tier);
+        if (_o.CoefSkewFavoritoAzarao == 0m || probabilidadeJusta <= 0m) return tierMargem;
+        var p = Math.Clamp((double)probabilidadeJusta, 0.01, 0.99);
+        var skew = _o.CoefSkewFavoritoAzarao * (decimal)Math.Log(0.5 / p);
+        return Math.Max(tierMargem / 2m, tierMargem + skew);
+    }
+
     public decimal Ofertar(decimal probabilidadeJusta, FamiliaMercado familia, TierAncora tier)
-        => OddComMargem(probabilidadeJusta, Margem(familia, tier), _o.OddMinima);
+        => OddComMargem(probabilidadeJusta, MargemEfetiva(probabilidadeJusta, familia, tier), _o.OddMinima);
 
     /// <summary>1 / (p x (1 + margem)), arredondada para BAIXO (a favor da casa) em 2 casas; minimo oddMinima.</summary>
     public static decimal OddComMargem(decimal p, decimal margem, decimal oddMinima = 1.01m)
@@ -118,6 +159,14 @@ public static class FamiliasMercado
             return FamiliaMercado.PontosGames;
         if (tipo == "1x2") return FamiliaMercado.Resultado3Vias;
         if (tipo == "dupla_chance") return FamiliaMercado.DuplaChance;
+        if (tipo == "empate_anula") return FamiliaMercado.EmpateAnula;
+        if (tipo == "placar_exato") return FamiliaMercado.PlacarExato;
+        if (tipo.StartsWith("hcp_europeu_", StringComparison.Ordinal)) return FamiliaMercado.HandicapEuropeu;
+        if (tipo.StartsWith("primeiro_tempo_", StringComparison.Ordinal) || tipo.StartsWith("segundo_tempo_", StringComparison.Ordinal)
+            || tipo == "intervalo_final") return FamiliaMercado.Tempo;
+        if (tipo.StartsWith("total_casa_", StringComparison.Ordinal) || tipo.StartsWith("total_fora_", StringComparison.Ordinal)
+            || tipo is "sem_sofrer_casa" or "sem_sofrer_fora" or "par_impar" or "gols_exatos" or "faixa_gols" or "margem_vitoria"
+                or "times_marcam" or "primeiro_marcar" or "ultimo_marcar") return FamiliaMercado.GolsDerivados;
         if (tipo == "ambas_marcam") return FamiliaMercado.AmbasMarcam;
         if (tipo is "vencedor" or "vencedor_partida") return FamiliaMercado.Vencedor2Vias;
         if (tipo.StartsWith("escanteios_", StringComparison.Ordinal)) return FamiliaMercado.Escanteios;

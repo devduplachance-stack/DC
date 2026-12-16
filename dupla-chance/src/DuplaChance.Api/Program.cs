@@ -82,25 +82,25 @@ if (cors.Origens.Length > 0)
         .AllowAnyMethod()));
 }
 
-// --- Proxy reverso (Cloud Run): o IP real do cliente vem no X-Forwarded-For, resolvido pelo middleware
+// --- Proxy reverso (Render): o IP real do cliente vem no X-Forwarded-For, resolvido pelo middleware
 // ForwardedHeaders do ASP.NET Core (UseForwardedHeaders, primeiro do pipeline): daqui em diante
 // Connection.RemoteIpAddress e o do cliente, e o rate limit do login chaveia por ele. Sem isto, todo mundo
-// chega com o IP da infra do Google e o limite vira um so para todos. Liga por padrao fora de Development;
+// chega com o IP da infra do proxy e o limite vira um so para todos. Liga por padrao fora de Development;
 // ProxyReverso:Habilitado (env ProxyReverso__Habilitado) forca ligado/desligado.
 //
 // ProxyReverso:SaltosConfiaveis (padrao 1) = ForwardLimit = quantos proxies CONFIAVEIS acrescentam uma
 // entrada ao X-Forwarded-For na frente da API. O middleware consome so essas entradas, da DIREITA para a
 // esquerda; o que o cliente forjar a esquerda nunca e lido.
-//   Cloud Run direto: o front-end do Google acrescenta o IP do cliente -> "forjado, cliente" -> 1.
-//   Load balancer externo + Cloud Run: o LB acrescenta cliente e o proprio IP -> "forjado, cliente, lb" -> 2.
-// KnownNetworks/KnownProxies LIMPOS: o salto imediato e a infra do Google (IP que nao da para listar);
+//   Proxy do Render direto: ele acrescenta o IP do cliente -> "forjado, cliente" -> 1.
+//   Outro proxy/CDN na frente do Render: ele acrescenta cliente e o proprio IP -> "forjado, cliente, proxy" -> 2.
+// KnownNetworks/KnownProxies LIMPOS: o salto imediato e a infra do proxy (IP que nao da para listar);
 // sem limpar, o cabecalho seria ignorado. Por isso so ligue quando o UNICO ingresso for o proxy. ---
 var atrasDeProxy = builder.Configuration.GetValue<bool?>("ProxyReverso:Habilitado") ?? !builder.Environment.IsDevelopment();
 if (atrasDeProxy)
 {
     var saltos = builder.Configuration.GetValue<int?>("ProxyReverso:SaltosConfiaveis") ?? 1;
     if (saltos < 1)
-        throw new InvalidOperationException("ProxyReverso:SaltosConfiaveis deve ser 1 ou mais (1 no Cloud Run direto; 2 com load balancer externo).");
+        throw new InvalidOperationException("ProxyReverso:SaltosConfiaveis deve ser 1 ou mais (1 com o proxy do Render direto; 2 com outro proxy na frente).");
     builder.Services.Configure<Microsoft.AspNetCore.Builder.ForwardedHeadersOptions>(o =>
     {
         o.ForwardedHeaders = Microsoft.AspNetCore.HttpOverrides.ForwardedHeaders.XForwardedFor
@@ -181,7 +181,7 @@ app.UseAuthorization();
 app.UseRateLimiter();
 
 // /health: startup/readiness (Postgres alcancavel; sem feed, sem auth). /health/live: liveness, so "o
-// processo responde" (nenhuma checagem): uma queda do banco nao faz o Cloud Run reiniciar a instancia.
+// processo responde" (nenhuma checagem): uma queda do banco nao faz o Render reiniciar a instancia.
 app.MapHealthChecks("/health").AllowAnonymous();
 app.MapHealthChecks("/health/live", new Microsoft.AspNetCore.Diagnostics.HealthChecks.HealthCheckOptions { Predicate = _ => false })
     .AllowAnonymous();
