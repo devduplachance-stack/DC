@@ -48,6 +48,7 @@ public sealed class IngestaoModule : IModule
             sp.GetRequiredService<PriceBook>(), sp.GetRequiredService<PriceBookOddsPort>(), sp.GetRequiredService<CriarApostaService>(),
             sp.GetRequiredService<TimeProvider>(), sp.GetRequiredService<IOptions<Vitrine.VitrineOpcoes>>(), config, aquecer: true));
         services.AddSingleton<Vitrine.CatalogoVitrine>();
+        services.AddSingleton<PrecosPublicados>();
         services.AddSingleton<ITurbinadasPort>(sp => sp.GetRequiredService<Vitrine.MontadorTurbinadas>());
         services.AddSingleton<ISugestaoJogoPort>(sp => sp.GetRequiredService<Vitrine.MontadorTurbinadas>());
 
@@ -72,6 +73,9 @@ public sealed class IngestaoModule : IModule
         services.AddSingleton<BarramentoPrecos>();
         services.AddHostedService<VigiaRelogioPrecos>();
         services.AddHostedService<SeedInicialPrecos>();
+        // Depois do seed (os IHostedService sobem em ordem): monta os caches da vitrine antes de a porta abrir e os
+        // refaz a cada ciclo do feed. Nenhuma request de usuario constroi cache.
+        services.AddHostedService<Vitrine.AquecimentoVitrine>();
 
         RegistrarEscudos(services, config);
     }
@@ -107,6 +111,9 @@ public sealed class IngestaoModule : IModule
         services.AddSingleton<ICatalogoTimes>(sp => new CatalogoTimesDoBook(
             sp.GetRequiredService<PriceBook>(), sp.GetRequiredService<TheSportsDbFonteEscudo>().Overrides.Keys));
         services.AddScoped<CacheEscudos>();
+        // Zero 404 de escudo no navegador: so URL de escudo conhecido sai na API; o resto e resolvido em segundo plano.
+        services.AddSingleton<EscudosConhecidos>();
+        services.AddHostedService<PreAquecimentoEscudos>();
     }
 
     public const string FonteSimulado = "simulado";
@@ -259,55 +266,32 @@ public sealed class IngestaoModule : IModule
 
         // Filtros opcionais (aditivos; sem nenhum = o board inteiro, como antes): esporte, liga (id do catalogo), jogo
         // (repetivel), destaque (os jogos em destaque do esporte, regra do CatalogoVitrine), limite/offset (paginacao).
-        endpoints.MapGet("/api/ingestao/precos", Ok<List<PrecosJogoResposta>> (PriceBook book, PriceBookOddsPort odds, Vitrine.CatalogoVitrine catalogo, IServiceProvider sp,
+        endpoints.MapGet("/api/ingestao/precos", Ok<List<PrecosJogoResposta>> (PrecosPublicados publicados, Vitrine.CatalogoVitrine catalogo, IServiceProvider sp,
             string? esporte, string? liga, [Microsoft.AspNetCore.Mvc.FromQuery] string[]? jogo, bool? destaque, int? limite, int? offset) =>
         {
-            // Jogo encerrado ou abandonado nao e vitrine: sai da lista. (Os bilhetes guardam os nomes no aceite.)
-            IEnumerable<JogoNoBook> jogos = book.Listar().Where(j => j.Jogo.Status is not (FixtureStatus.Finished or FixtureStatus.Abandoned));
+            // Lista pronta do ciclo (sem copiar o book por request); aqui so filtra, pagina e poe o ao vivo.
+            IEnumerable<PrecosPublicados.JogoPublicado> jogos = publicados.Jogos();
             if (jogo is { Length: > 0 })
             {
                 var ids = jogo.SelectMany(x => x.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)).ToHashSet(StringComparer.Ordinal);
-                jogos = jogos.Where(j => ids.Contains(j.Jogo.Id.Value));
+                jogos = jogos.Where(j => ids.Contains(j.Id.Value));
             }
-            if (!string.IsNullOrWhiteSpace(esporte)) jogos = jogos.Where(j => Esportes.DoJogo(j.Jogo) == esporte);
-            if (!string.IsNullOrWhiteSpace(liga)) jogos = jogos.Where(j => Vitrine.CatalogoVitrine.LigaId(j.Jogo) == liga);
+            if (!string.IsNullOrWhiteSpace(esporte)) jogos = jogos.Where(j => j.Esporte == esporte);
+            if (!string.IsNullOrWhiteSpace(liga)) jogos = jogos.Where(j => j.LigaId == liga);
             if (destaque == true)
             {
                 var ids = catalogo.Destaque(string.IsNullOrWhiteSpace(esporte) ? Esportes.Futebol : esporte, Math.Clamp(limite ?? 6, 1, 50)).ToHashSet();
-                jogos = jogos.Where(j => ids.Contains(j.Jogo.Id));
+                jogos = jogos.Where(j => ids.Contains(j.Id));
             }
             if (offset is > 0) jogos = jogos.Skip(offset.Value);
             if (limite is > 0) jogos = jogos.Take(Math.Min(limite.Value, 1000));
-            return TypedResults.Ok(jogos.Select(j => new PrecosJogoResposta(
-                j.Jogo.Id.Value,
-                j.Jogo.Mandante,
-                j.Jogo.Visitante,
-                j.Jogo.Inicio,
-                j.Jogo.Status.ToString(),
-                j.Mercados.Select(m => new PrecosMercadoResposta(
-                    m.Mercado.Id.Value,
-                    m.Mercado.Nome,
-                    m.Aberto,
-                    m.Selecoes.Select(s =>
-                    {
-                        var p = odds.Ofertar(s.Preco);
-                        return new PrecosSelecaoResposta(
-                            s.Selecao.Id.Value, s.Selecao.Rotulo, p?.Odd, p?.Estado.ToString(), p?.Version);
-                    }).ToList())).ToList(),
-                j.Jogo.Liga,
-                j.Jogo.Pais,
-                j.Jogo.Rodada,
-                j.Jogo.LigaLogoUrl,
-                j.Jogo.MandanteLogoUrl,
-                j.Jogo.VisitanteLogoUrl,
-                j.Jogo.Estadio,
-                j.Jogo.Cidade,
-                j.Jogo.Arbitro,
-                j.Jogo.ArbitroPais,
-                Esportes.DoJogo(j.Jogo),
-                // Ao vivo real (odds-api.io WS): placar e relogio; null sem o WebSocket ou fora do ao vivo.
-                sp.GetService<IEstadoAoVivo>()?.Obter(j.Jogo.Id) is { } av ? new AoVivoResposta(av.PlacarCasa, av.PlacarFora, av.Minuto, av.SegundosJogados, av.RelogioRodando, av.Suspenso) : null,
-                Esportes.SportKey(j.Jogo))).ToList());
+            // Ao vivo real (odds-api.io WS): placar e relogio; null sem o WebSocket ou fora do ao vivo. Muda fora do
+            // ciclo do book: entra por request, so nos jogos da resposta.
+            var aoVivo = sp.GetService<IEstadoAoVivo>();
+            return TypedResults.Ok(jogos.Select(j =>
+                aoVivo?.Obter(j.Id) is { } av
+                    ? j.Resposta with { AoVivo = new AoVivoResposta(av.PlacarCasa, av.PlacarFora, av.Minuto, av.SegundosJogados, av.RelogioRodando, av.Suspenso) }
+                    : j.Resposta).ToList());
         })
             .AllowAnonymous()
             .WithTags("Ingestao");
@@ -325,12 +309,12 @@ public sealed class IngestaoModule : IModule
             .AllowAnonymous()
             .WithTags("Vitrine");
 
-        endpoints.MapGet("/api/vitrine/esporte/{esporte}", Results<Ok<LandingEsporteResposta>, NotFound> (string esporte, Vitrine.CatalogoVitrine catalogo, ITurbinadasPort turbinadas, PriceBook book) =>
+        endpoints.MapGet("/api/vitrine/esporte/{esporte}", Results<Ok<LandingEsporteResposta>, NotFound> (string esporte, Vitrine.CatalogoVitrine catalogo, ITurbinadasPort turbinadas, PriceBook book, EscudosConhecidos escudos) =>
             {
                 var contagens = catalogo.Contagens();
                 if (!contagens.TryGetValue(esporte, out var quantidade)) return TypedResults.NotFound();
                 return TypedResults.Ok(new LandingEsporteResposta(esporte, quantidade,
-                    catalogo.LigasPopulares(esporte).Select(Liga).ToList(),
+                    catalogo.LigasPopulares(esporte).Select(l => Liga(l, escudos)).ToList(),
                     esporte == Esportes.Futebol ? turbinadas.Vigentes().Select(o => RespostaOferta(o, book)).ToList() : [],
                     catalogo.Destaque(esporte).Select(j => j.Value).ToList(),
                     catalogo.AoVivo(esporte)));
@@ -338,8 +322,8 @@ public sealed class IngestaoModule : IModule
             .AllowAnonymous()
             .WithTags("Vitrine");
 
-        endpoints.MapGet("/api/vitrine/ligas", Ok<List<LigaResposta>> (Vitrine.CatalogoVitrine catalogo, string? esporte) =>
-                TypedResults.Ok(catalogo.Ligas(string.IsNullOrWhiteSpace(esporte) ? Esportes.Futebol : esporte).Select(Liga).ToList()))
+        endpoints.MapGet("/api/vitrine/ligas", Ok<List<LigaResposta>> (Vitrine.CatalogoVitrine catalogo, EscudosConhecidos escudos, string? esporte) =>
+                TypedResults.Ok(catalogo.Ligas(string.IsNullOrWhiteSpace(esporte) ? Esportes.Futebol : esporte).Select(l => Liga(l, escudos)).ToList()))
             .AllowAnonymous()
             .WithTags("Vitrine");
 
@@ -488,7 +472,9 @@ public sealed class IngestaoModule : IModule
         return Results.File(escudo.Bytes, escudo.ContentType, entityTag: EntityTagHeaderValue.Parse(escudo.ETag));
     }
 
-    private static LigaResposta Liga(Vitrine.LigaDoCatalogo l) => new(l.Id, l.Nome, l.Pais, l.LogoUrl, l.Esporte, l.Quantidade);
+    // So badge CONHECIDO vai para o front (sem 404 no navegador).
+    private static LigaResposta Liga(Vitrine.LigaDoCatalogo l, EscudosConhecidos escudos)
+        => new(l.Id, l.Nome, l.Pais, escudos.Publicavel(l.LogoUrl), l.Esporte, l.Quantidade);
 
     private static OfertaTurbinadaResposta RespostaOferta(OfertaTurbinada o, PriceBook book) => new(
         o.Id, o.Titulo, o.Criterio, o.OddOriginal, o.OddTurbinada, o.Fator, o.ValorMaximo,

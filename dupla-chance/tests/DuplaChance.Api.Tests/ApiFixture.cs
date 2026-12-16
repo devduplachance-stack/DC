@@ -56,6 +56,8 @@ public sealed class ApiFixture : IAsyncLifetime
             {
                 ["LimiteLogin:Requisicoes"] = limiteLoginPorIp.ToString(System.Globalization.CultureInfo.InvariantCulture),
                 ["LimiteLogin:JanelaSegundos"] = janelaSegundos.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                // Pre-aquecimento de escudos desligado: iria a origem real (rede) em segundo plano. Testado a parte.
+                ["Escudos:IntervaloPreAquecimentoSegundos"] = "0",
             }));
         });
 

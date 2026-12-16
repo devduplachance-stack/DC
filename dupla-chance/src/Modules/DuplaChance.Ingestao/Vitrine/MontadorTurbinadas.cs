@@ -69,6 +69,8 @@ public sealed class MontadorTurbinadas : ITurbinadasPort, ISugestaoJogoPort
     private volatile Retrato? _retrato;
     private int _aquecimentoPendente;
     private long _recalculos;
+    private long _recalculosSobDemanda;
+    private readonly bool _aquecido;
 
     public MontadorTurbinadas(PriceBook book, PriceBookOddsPort odds, CriarApostaService criarAposta, TimeProvider relogio,
         IOptions<VitrineOpcoes> opcoes, IConfiguration? config = null, bool aquecer = false)
@@ -83,11 +85,21 @@ public sealed class MontadorTurbinadas : ITurbinadasPort, ISugestaoJogoPort
         _relogio = relogio;
         _opcoes = opcoes;
         _tetos = tetos;
+        _aquecido = aquecer;
         if (aquecer) _book.Mudou += _ => Aquecer();
     }
 
     /// <summary>Quantas vezes o modelo rodou (um calculo completo por ciclo do book). Diagnostico e testes.</summary>
     public long Recalculos => Interlocked.Read(ref _recalculos);
+
+    /// <summary>
+    /// Calculos disparados por uma LEITURA (request) por falta de retrato. Aquecido, so acontece se uma request chegar
+    /// antes do primeiro pre-aquecimento terminar; o normal e 0.
+    /// </summary>
+    public long RecalculosSobDemanda => Interlocked.Read(ref _recalculosSobDemanda);
+
+    /// <summary>Calcula agora, se o retrato estiver vencido (startup e testes). Nunca chamado por request.</summary>
+    public void PreAquecer() => Recalcular(sobDemanda: false);
 
     private TimeSpan Intervalo => TimeSpan.FromSeconds(Math.Max(0, _opcoes.IntervaloMinimoRecalculoSegundos));
 
@@ -102,17 +114,24 @@ public sealed class MontadorTurbinadas : ITurbinadasPort, ISugestaoJogoPort
                 if (_retrato is { } r && r.Calculado + Intervalo - _relogio.GetUtcNow() is { Ticks: > 0 } espera)
                     await Task.Delay(espera).ConfigureAwait(false);
                 Interlocked.Exchange(ref _aquecimentoPendente, 0);
-                RetratoAtual();
+                Recalcular(sobDemanda: false);
             }
             catch { Interlocked.Exchange(ref _aquecimentoPendente, 0); /* o proximo acesso tenta de novo */ }
         });
     }
 
     /// <summary>
-    /// O retrato do ciclo atual do book: calcula uma vez por ciclo. Dentro do intervalo minimo desde o ultimo calculo,
-    /// serve o retrato anterior.
+    /// O retrato para uma LEITURA. Aquecido (producao): sempre o ultimo pronto, mesmo de um ciclo anterior (o
+    /// pre-aquecimento ja esta refazendo em segundo plano; o aceite valida a versao de cada perna), entao request nao
+    /// calcula. Sem aquecimento (testes): calcula na leitura, uma vez por ciclo.
     /// </summary>
     private Retrato RetratoAtual()
+        => _aquecido && _retrato is { } pronto ? pronto : Recalcular(sobDemanda: true);
+
+    /// <summary>
+    /// Calcula uma vez por ciclo do book. Dentro do intervalo minimo desde o ultimo calculo, fica o retrato anterior.
+    /// </summary>
+    private Retrato Recalcular(bool sobDemanda)
     {
         if (Valido(_retrato) is { } r) return r;
         lock (_travaCalculo)
@@ -120,6 +139,7 @@ public sealed class MontadorTurbinadas : ITurbinadasPort, ISugestaoJogoPort
             if (Valido(_retrato) is { } r2) return r2;
             var ciclo = _book.Ciclo;
             Interlocked.Increment(ref _recalculos);
+            if (sobDemanda) Interlocked.Increment(ref _recalculosSobDemanda);
             var agora = _relogio.GetUtcNow();
             var jogos = _book.Listar().Where(j => PreJogoFutebol(j, agora)).ToList();
             var sugeridas = new Dictionary<FixtureId, OfertaTurbinada>();

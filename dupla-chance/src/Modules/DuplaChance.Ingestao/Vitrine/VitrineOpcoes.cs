@@ -32,6 +32,12 @@ public sealed class VitrineOpcoes
     /// </summary>
     public int IntervaloMinimoRecalculoSegundos { get; set; } = 5;
 
+    /// <summary>
+    /// Quanto o startup espera o primeiro pre-aquecimento da vitrine (catalogo, /precos, turbinadas e sugeridas) antes
+    /// de abrir a porta. Passou disso, a API sobe e o aquecimento termina em segundo plano.
+    /// </summary>
+    public int AquecimentoInicialMaximoSegundos { get; set; } = 120;
+
     /// <summary>Quantas turbinadas (uma por jogo, os jogos de destaque da whitelist).</summary>
     public int MaxTurbinadas { get; set; } = 4;
 

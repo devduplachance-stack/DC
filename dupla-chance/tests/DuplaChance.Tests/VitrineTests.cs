@@ -416,4 +416,23 @@ public sealed class VitrineTests : IDisposable
         porta.Vigentes();
         porta.Recalculos.Should().Be(2, "a request seguinte so le o cache");
     }
+
+    [Fact]
+    public async Task Aquecido_a_leitura_nunca_calcula_serve_o_ultimo_retrato_ate_o_pre_calculo_trocar()
+    {
+        Jogo("j1", "soccer_epl", 3);
+        var o = new VitrineOpcoes { IntervaloMinimoRecalculoSegundos = 0 };
+        var porta = new MontadorTurbinadas(_book, _odds, _criarAposta, _relogio, o, new TetosTurbinada(500m, 1000m, 50000m), aquecer: true);
+        porta.PreAquecer();
+        var antes = porta.Vigentes().Single();
+
+        Jogo("j1", "soccer_epl", 3, casa: 1.70m, empate: 3.80m, fora: 4.80m);
+        for (var i = 0; i < 100 && porta.Recalculos < 2; i++) await Task.Delay(20);
+
+        porta.Recalculos.Should().Be(2);
+        porta.Vigentes().Single().Id.Should().NotBe(antes.Id, "o pre-calculo do ciclo novo ja trocou o retrato");
+        porta.Sugerida(new FixtureId("j1"));
+        porta.RecalculosSobDemanda.Should().Be(0, "aquecido, nenhuma leitura dispara o modelo");
+    }
 }
+

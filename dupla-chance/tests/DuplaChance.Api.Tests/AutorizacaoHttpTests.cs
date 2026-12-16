@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Http.Json;
 using FluentAssertions;
+using Microsoft.Extensions.DependencyInjection;
 using Xunit;
 
 namespace DuplaChance.Api.Tests;
@@ -165,6 +166,45 @@ public sealed class AutorizacaoHttpTests
     }
 
     [Fact]
+    public async Task Apos_o_seed_os_caches_da_vitrine_ja_estao_prontos_e_nenhuma_request_os_constroi()
+    {
+        using var fabrica = ApiFixture.CriarFabrica(limiteLoginPorIp: 100_000);
+        var sp = fabrica.Services; // sobe o host: seed + pre-aquecimento, sem nenhuma request ainda
+        var montador = sp.GetRequiredService<DuplaChance.Ingestao.Vitrine.MontadorTurbinadas>();
+        var catalogo = sp.GetRequiredService<DuplaChance.Ingestao.Vitrine.CatalogoVitrine>();
+        var precos = sp.GetRequiredService<DuplaChance.Ingestao.PrecosPublicados>();
+
+        montador.Recalculos.Should().BeGreaterThan(0, "turbinadas/sugeridas montadas no startup");
+        catalogo.Montagens.Should().BeGreaterThan(0, "catalogo montado no startup");
+        precos.Montagens.Should().BeGreaterThan(0, "/precos montado no startup");
+
+        var http = fabrica.CreateClient();
+        foreach (var rota in new[] { "/api/vitrine/esportes", "/api/vitrine/ligas?esporte=futebol", "/api/vitrine/esporte/futebol", "/api/vitrine",
+                     "/api/ingestao/precos?esporte=futebol&destaque=true&limite=6", "/api/vitrine/jogos/fla-cor/sugerida", "/api/vitrine/busca?q=fla" })
+            (await http.GetAsync(rota)).StatusCode.Should().BeOneOf(HttpStatusCode.OK, HttpStatusCode.NoContent);
+
+        montador.RecalculosSobDemanda.Should().Be(0, "nenhuma request roda o modelo");
+        catalogo.MontagensAFrio.Should().Be(0);
+        precos.MontagensAFrio.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task Precos_sao_montados_uma_vez_por_ciclo_do_book()
+    {
+        var publicados = (DuplaChance.Ingestao.PrecosPublicados)_api.Servicos.GetService(typeof(DuplaChance.Ingestao.PrecosPublicados))!;
+        var book = (DuplaChance.Ingestao.PriceBook)_api.Servicos.GetService(typeof(DuplaChance.Ingestao.PriceBook))!;
+        (await _api.Http().GetAsync("/api/ingestao/precos")).StatusCode.Should().Be(HttpStatusCode.OK);
+
+        var (ciclo, montagens) = (book.Ciclo, publicados.Montagens);
+        foreach (var q in new[] { "", "?esporte=futebol&destaque=true&limite=6", "?liga=soccer_epl", "?jogo=fla-cor", "?limite=2&offset=2" })
+            for (var i = 0; i < 5; i++)
+                (await _api.Http().GetAsync("/api/ingestao/precos" + q)).StatusCode.Should().Be(HttpStatusCode.OK);
+
+        // Uma montagem por ciclo (ou escudo novo), nunca uma copia do book por request.
+        (publicados.Montagens - montagens).Should().BeLessThanOrEqualTo(book.Ciclo - ciclo + 1);
+    }
+
+    [Fact]
     public async Task Catalogo_da_vitrine_e_publico_menu_landing_ligas_e_busca()
     {
         var esportes = (await ApiFixture.LerAsync(await _api.Http().GetAsync("/api/vitrine/esportes"))).EnumerateArray()
@@ -223,10 +263,11 @@ public sealed class AutorizacaoHttpTests
         fla.GetProperty("cidade").GetString().Should().Be("Rio de Janeiro");
         fla.GetProperty("arbitro").GetString().Should().NotBeNullOrWhiteSpace();
         fla.GetProperty("arbitroPais").GetString().Should().Be("BRA");
-        // Escudos pela propria API (cache sob demanda); a liga fica no monograma.
+        // Escudo so sai quando CONHECIDO (aqui nenhum foi resolvido): null, o front desenha o brasao sem pedir imagem.
+        // A publicacao do escudo conhecido e testada em EscudosHttpTests.
         fla.GetProperty("ligaLogoUrl").ValueKind.Should().Be(System.Text.Json.JsonValueKind.Null);
-        fla.GetProperty("mandanteLogoUrl").GetString().Should().Be("/api/escudos/flamengo");
-        fla.GetProperty("visitanteLogoUrl").GetString().Should().Be("/api/escudos/corinthians");
+        fla.GetProperty("mandanteLogoUrl").ValueKind.Should().Be(System.Text.Json.JsonValueKind.Null);
+        fla.GetProperty("visitanteLogoUrl").ValueKind.Should().Be(System.Text.Json.JsonValueKind.Null);
 
         jogos.Select(j => j.GetProperty("liga").GetString()).Distinct().Should().Contain(["Brasileirão Série A", "Premier League"]);
     }

@@ -15,6 +15,15 @@ public sealed class EscudosOpcoes
 
     /// <summary>Cache-Control: max-age do 200 (o navegador guarda o escudo). Padrao: 7 dias.</summary>
     public int MaxAgeSegundos { get; set; } = 7 * 24 * 3600;
+
+    /// <summary>
+    /// A cada quantos segundos o pre-aquecimento resolve os escudos novos do book (so a API publica URL de escudo
+    /// conhecido: zero 404 no navegador). 0 desliga (os escudos ficam so sob demanda e o front no brasao).
+    /// </summary>
+    public int IntervaloPreAquecimentoSegundos { get; set; } = 60;
+
+    /// <summary>Pausa entre dois escudos resolvidos na origem pelo pre-aquecimento (nao martelar a origem).</summary>
+    public int EsperaEntreOrigemMs { get; set; } = 300;
 }
 
 /// <summary>Escudo pronto para a resposta HTTP. ETag: hash dos bytes (muda se o escudo mudar).</summary>
@@ -93,12 +102,15 @@ public sealed class CacheEscudos
     private readonly TimeProvider _relogio;
     private readonly EscudosOpcoes _opcoes;
     private readonly ILogger<CacheEscudos> _log;
+    private readonly EscudosConhecidos _conhecidos;
 
     public CacheEscudos(
         EscudosDbContext db, IFonteEscudo fonte, ICatalogoTimes catalogo,
         IFonteEscudoLiga fonteLiga, ICatalogoLigas catalogoLigas, TravasEscudo travas,
-        TimeProvider relogio, IOptions<EscudosOpcoes> opcoes, ILogger<CacheEscudos> log)
+        TimeProvider relogio, IOptions<EscudosOpcoes> opcoes, ILogger<CacheEscudos> log,
+        EscudosConhecidos? conhecidos = null)
     {
+        _conhecidos = conhecidos ?? new EscudosConhecidos();
         _db = db;
         _fonte = fonte;
         _catalogo = catalogo;
@@ -114,12 +126,20 @@ public sealed class CacheEscudos
     public async Task<EscudoServido?> ObterAsync(string chave, CancellationToken ct)
     {
         if (!SlugEscudo.Valida(chave)) return null;
+        // Caminho mais rapido: em memoria, sem banco (centenas de <img> nao viram centenas de consultas).
+        if (_conhecidos.Servido(chave) is { } emMemoria) return emMemoria;
+        if (_conhecidos.Decidido(chave, _relogio.GetUtcNow())) return null;
 
         // Caminho rapido, sem trava: o caso comum depois do primeiro acesso.
         var linha = await LerAsync(chave, ct);
-        if (Decidido(linha, out var servido)) return servido;
+        if (Decidido(chave, linha, out var servido)) return servido;
 
-        if (_catalogo.Buscar(chave) is not { } time) return null;
+        if (_catalogo.Buscar(chave) is not { } time)
+        {
+            // Fora do catalogo (tenis, time que saiu): ninguem pede de novo por um tempo.
+            _conhecidos.Negativo(chave, _relogio.GetUtcNow().AddHours(_opcoes.TtlNegativoHoras));
+            return null;
+        }
         return await ResolverEGravarAsync(chave, c => _fonte.ResolverAsync(time.Nome, time.Liga, c), ct);
     }
 
@@ -134,8 +154,10 @@ public sealed class CacheEscudos
         if (_catalogoLigas.Buscar(slug) is not { } liga) return null;
 
         var chave = SlugEscudo.ChaveLiga(slug);
+        if (_conhecidos.Servido(chave) is { } emMemoria) return emMemoria;
+        if (_conhecidos.Decidido(chave, _relogio.GetUtcNow())) return null;
         var linha = await LerAsync(chave, ct);
-        if (Decidido(linha, out var servido)) return servido;
+        if (Decidido(chave, linha, out var servido)) return servido;
 
         return await ResolverEGravarAsync(chave, c => _fonteLiga.ResolverLigaAsync(liga, c), ct);
     }
@@ -150,7 +172,7 @@ public sealed class CacheEscudos
         {
             // Quem esperou a trava pode encontrar o trabalho feito.
             var linha = await LerAsync(chave, ct);
-            if (Decidido(linha, out var servido)) return servido;
+            if (Decidido(chave, linha, out var servido)) return servido;
 
             EscudoResolvido? resolvido;
             try
@@ -164,7 +186,14 @@ public sealed class CacheEscudos
             }
 
             await GravarAsync(chave, resolvido, ct);
-            return resolvido is null ? null : Servir(resolvido.Bytes, resolvido.ContentType);
+            if (resolvido is null)
+            {
+                _conhecidos.Negativo(chave, _relogio.GetUtcNow().AddHours(_opcoes.TtlNegativoHoras));
+                return null;
+            }
+            var novo = Servir(resolvido.Bytes, resolvido.ContentType);
+            _conhecidos.Positivo(chave, novo);
+            return novo;
         }
         finally
         {
@@ -175,17 +204,24 @@ public sealed class CacheEscudos
     private Task<EscudoArmazenado?> LerAsync(string chave, CancellationToken ct)
         => _db.Escudos.AsNoTracking().FirstOrDefaultAsync(e => e.Chave == chave, ct);
 
-    /// <summary>True se a linha ja decide a resposta: positivo (serve) ou negativo dentro do TTL (404).</summary>
-    private bool Decidido(EscudoArmazenado? linha, out EscudoServido? servido)
+    /// <summary>
+    /// True se a linha ja decide a resposta: positivo (serve) ou negativo dentro do TTL (404). Guarda a decisao na
+    /// memoria (EscudosConhecidos).
+    /// </summary>
+    private bool Decidido(string chave, EscudoArmazenado? linha, out EscudoServido? servido)
     {
         servido = null;
         if (linha is null) return false;
         if (linha.Encontrado && linha.Bytes is { Length: > 0 } bytes)
         {
             servido = Servir(bytes, linha.ContentType ?? "image/png");
+            _conhecidos.Positivo(chave, servido);
             return true;
         }
-        return !linha.Encontrado && _relogio.GetUtcNow() < linha.AtualizadoEm.AddHours(_opcoes.TtlNegativoHoras);
+        var ate = linha.AtualizadoEm.AddHours(_opcoes.TtlNegativoHoras);
+        if (linha.Encontrado || _relogio.GetUtcNow() >= ate) return false;
+        _conhecidos.Negativo(chave, ate);
+        return true;
     }
 
     private async Task GravarAsync(string chave, EscudoResolvido? resolvido, CancellationToken ct)
@@ -212,6 +248,6 @@ public sealed class CacheEscudos
         }
     }
 
-    private static EscudoServido Servir(byte[] bytes, string contentType)
+    public static EscudoServido Servir(byte[] bytes, string contentType)
         => new(bytes, contentType, $"\"{Convert.ToHexString(SHA256.HashData(bytes), 0, 16).ToLowerInvariant()}\"");
 }

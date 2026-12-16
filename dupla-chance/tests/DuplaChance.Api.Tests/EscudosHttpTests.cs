@@ -133,4 +133,29 @@ public sealed class EscudosHttpTests
 
         doc.Should().NotContain("/api/escudos");
     }
+
+    [Fact]
+    public async Task Precos_so_publicam_escudo_conhecido_e_o_pre_aquecimento_descobre_os_do_book()
+    {
+        var origem = new OrigemFalsa();
+        using var api = Api(origem);
+        var http = api.CreateClient();
+        async Task<System.Text.Json.JsonElement> Jogo(string id) => (await ApiFixture.LerAsync(await http.GetAsync($"/api/ingestao/precos?jogo={id}"))).EnumerateArray().Single();
+
+        var antes = await Jogo("fla-cor");
+        antes.GetProperty("mandanteLogoUrl").ValueKind.Should().Be(System.Text.Json.JsonValueKind.Null, "ainda nao se sabe se existe: nada de <img> que pode dar 404");
+
+        var aquecimento = api.Services.GetServices<Microsoft.Extensions.Hosting.IHostedService>().OfType<PreAquecimentoEscudos>().Single();
+        aquecimento.Pendentes().Should().Contain(["flamengo", "corinthians"]);
+        await aquecimento.AquecerAsync(CancellationToken.None);
+
+        var depois = await Jogo("fla-cor");
+        depois.GetProperty("mandanteLogoUrl").GetString().Should().Be("/api/escudos/flamengo", "a origem tem: passa a ser publicado");
+        depois.GetProperty("visitanteLogoUrl").ValueKind.Should().Be(System.Text.Json.JsonValueKind.Null, "a origem nao tem: fica no brasao, sem 404");
+        aquecimento.Pendentes().Should().NotContain(["flamengo", "corinthians"], "ja decididos: nao consulta de novo");
+
+        var pedidos = origem.Pedidos.Count;
+        (await http.GetAsync("/api/escudos/flamengo")).StatusCode.Should().Be(HttpStatusCode.OK);
+        origem.Pedidos.Count.Should().Be(pedidos, "o escudo conhecido sai da memoria");
+    }
 }

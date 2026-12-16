@@ -21,7 +21,9 @@ public sealed class CatalogoVitrine
     private readonly PriceBook _book;
     private readonly VitrineOpcoes _opcoes;
     private readonly object _trava = new();
-    private (long Ciclo, IReadOnlyList<JogoDoCatalogo> Jogos, IReadOnlyList<LigaDoCatalogo> Ligas)? _retrato;
+    private volatile RetratoCatalogo? _retrato;
+
+    private sealed record RetratoCatalogo(long Ciclo, IReadOnlyList<JogoDoCatalogo> Jogos, IReadOnlyList<LigaDoCatalogo> Ligas);
 
     public CatalogoVitrine(PriceBook book, IOptions<VitrineOpcoes> opcoes) : this(book, opcoes.Value) { }
 
@@ -35,7 +37,20 @@ public sealed class CatalogoVitrine
     public static string LigaId(Fixture j)
         => Esportes.SportKey(j) is { Length: > 0 } k ? k : $"liga:{j.Pais}|{j.Liga}";
 
-    private (IReadOnlyList<JogoDoCatalogo> Jogos, IReadOnlyList<LigaDoCatalogo> Ligas) Retrato()
+    /// <summary>
+    /// Quantas vezes o catalogo foi montado, e quantas A FRIO por uma leitura (request sem nenhum retrato pronto). Com o
+    /// AquecimentoVitrine (startup + cada ciclo do feed), a frio e 0: a leitura acha o retrato do ciclo pronto (ou
+    /// espera o mesmo calculo, que ja esta rodando).
+    /// </summary>
+    public long Montagens { get; private set; }
+    public long MontagensAFrio { get; private set; }
+
+    /// <summary>Monta agora se o ciclo mudou (pre-aquecimento).</summary>
+    public void Aquecer() => Montar(leitura: false);
+
+    private (IReadOnlyList<JogoDoCatalogo> Jogos, IReadOnlyList<LigaDoCatalogo> Ligas) Retrato() => Montar(leitura: true);
+
+    private (IReadOnlyList<JogoDoCatalogo> Jogos, IReadOnlyList<LigaDoCatalogo> Ligas) Montar(bool leitura)
     {
         var ciclo = _book.Ciclo;
         if (_retrato is { } r && r.Ciclo == ciclo) return (r.Jogos, r.Ligas);
@@ -43,6 +58,8 @@ public sealed class CatalogoVitrine
         {
             ciclo = _book.Ciclo;
             if (_retrato is { } r2 && r2.Ciclo == ciclo) return (r2.Jogos, r2.Ligas);
+            Montagens++;
+            if (leitura && _retrato is null) MontagensAFrio++;
             var book = _book.Listar();
             var jogos = book
                 .Where(j => j.Jogo.Status is not (FixtureStatus.Finished or FixtureStatus.Abandoned))
@@ -60,7 +77,7 @@ public sealed class CatalogoVitrine
                 })
                 .OrderBy(l => Normalizar(l.Nome), StringComparer.Ordinal).ThenBy(l => l.Id, StringComparer.Ordinal)
                 .ToList();
-            _retrato = (ciclo, jogos, ligas);
+            _retrato = new RetratoCatalogo(ciclo, jogos, ligas);
             return (jogos, ligas);
         }
     }
