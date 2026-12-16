@@ -127,6 +127,81 @@ public sealed class OddsApiIoTests
                 l.Selecoes.Where(s => s.MarketId == a.Mercado).Select(s => $"{s.Rotulo}={Odd(l, s.Id.Value):0.00}")));
     }
 
+    // Payload real de hoje: nenhuma casa precifica Double Chance (Bet365 0/10, Betfair 0/10).
+    private static string FutebolSemDC(string atualizadoBetfair = Recente)
+        => string.Join("\n", Futebol(atualizadoBetfair: atualizadoBetfair).Split('\n').Where(linha => !linha.Contains("\"Double Chance\"")));
+
+    [Fact]
+    public void Sem_DC_nativa_a_Dupla_chance_sai_derivada_do_1x2_JUSTO_com_a_margem_do_1x2()
+    {
+        FutebolSemDC().Should().NotContain("Double Chance");
+        var r = OddsApiIoMapeador.MontarLote([(Evento(FutebolSemDC()), Epl)], Ctx());
+        var l = r.Lote;
+
+        l.Mercados.Select(m => m.Tipo).Should().Contain("dupla_chance");
+        l.Selecoes.Where(s => s.MarketId.Value == "oi-61300001:dupla_chance").Select(s => (s.Id.Value, s.Rotulo)).Should().Equal(
+            ("oi-61300001:dupla_chance:1x", "Arsenal ou empate"), ("oi-61300001:dupla_chance:12", "Arsenal ou Chelsea"),
+            ("oi-61300001:dupla_chance:x2", "Empate ou Chelsea"));
+
+        // Probabilidades justas do 1x2 (ancorado no Betfair liquido = sharp): 1X = casa+empate, 12 = casa+fora,
+        // X2 = empate+fora; margem da DC = a do 1x2 sharp (6%), base soma-2.
+        var ml = ReferenciaSemVig.DeVig([(2.20m + 2.22m) / 2, (3.55m + 3.60m) / 2, (3.70m + 3.75m) / 2]);
+        Odd(l, "oi-61300001:dupla_chance:1x").Should().Be(Precificador.OddComMargem(ml[0] + ml[1], 0.06m));
+        Odd(l, "oi-61300001:dupla_chance:12").Should().Be(Precificador.OddComMargem(ml[0] + ml[2], 0.06m));
+        Odd(l, "oi-61300001:dupla_chance:x2").Should().Be(Precificador.OddComMargem(ml[1] + ml[2], 0.06m));
+
+        // Nao e a derivada da odd OFERTADA do 1x2 (que ja tem margem): essa pagaria menos.
+        var ofertada = (string op) => Odd(l, $"oi-61300001:1x2:{op}");
+        var daOfertada = Math.Round(1m / (1m / ofertada("empate") + 1m / ofertada("fora")), 2, MidpointRounding.ToZero);
+        Odd(l, "oi-61300001:dupla_chance:x2").Should().BeGreaterThan(daOfertada);
+
+        var a = r.Ancoras.Single(x => x.Tipo == "dupla_chance");
+        a.DerivadaDe1x2.Should().BeTrue();
+        a.Fonte.Should().Be("exchange(Betfair Exchange) derivada do 1x2");
+        a.Tier.Should().Be(TierAncora.Sharp);
+        a.Margem.Should().Be(0.06m);
+    }
+
+    [Fact]
+    public void DC_derivada_segue_o_tier_do_1x2_varejo_e_respeita_a_odd_minima()
+    {
+        // So Bet365 (varejo), favorito pesado: 1X justo ~0.97 -> 1/(0.97 x 1.08) < 1.01 -> 1.01.
+        const string json = """
+        {"id": 5, "home": "City", "away": "Luton", "date": "2026-12-16T20:00:00Z", "status": "pending",
+         "league": {"name": "England - Premier League", "slug": "england-premier-league"},
+         "bookmakers": {"Bet365": [
+           {"name": "ML", "updatedAt": "2026-12-15T11:55:00Z", "odds": [{"home": "1.10", "draw": "9.00", "away": "21.00"}]}]}}
+        """;
+        var r = OddsApiIoMapeador.MontarLote([(Evento(json), Epl)], Ctx());
+        var ml = ReferenciaSemVig.DeVig([1.10m, 9.00m, 21.00m]);
+
+        Odd(r.Lote, "oi-5:dupla_chance:1x").Should().Be(1.01m);
+        Odd(r.Lote, "oi-5:dupla_chance:x2").Should().Be(Precificador.OddComMargem(ml[1] + ml[2], 0.08m));
+        var a = r.Ancoras.Single(x => x.Tipo == "dupla_chance");
+        (a.Fonte, a.Tier, a.Margem).Should().Be(("varejo(Bet365) derivada do 1x2", TierAncora.Varejo, 0.08m));
+    }
+
+    [Fact]
+    public void Com_DC_nativa_a_nativa_tem_prioridade_sobre_a_derivada()
+    {
+        var r = OddsApiIoMapeador.MontarLote([(Evento(Futebol()), Epl)], Ctx());
+        var dc = ReferenciaSemVig.DeVig([1.30m, 1.36m, 1.72m], 2m);
+        var ml = ReferenciaSemVig.DeVig([(2.20m + 2.22m) / 2, (3.55m + 3.60m) / 2, (3.70m + 3.75m) / 2]);
+
+        r.Lote.Mercados.Count(m => m.Tipo == "dupla_chance").Should().Be(1);
+        Odd(r.Lote, "oi-61300001:dupla_chance:x2").Should().Be(Precificador.OddComMargem(dc[2], 0.08m))
+            .And.NotBe(Precificador.OddComMargem(ml[1] + ml[2], 0.06m));
+        r.Ancoras.Single(x => x.Tipo == "dupla_chance").DerivadaDe1x2.Should().BeFalse();
+    }
+
+    [Fact]
+    public void Sem_1x2_nem_DC_nativa_a_Dupla_chance_fica_de_fora()
+    {
+        var semMl = FutebolSemDC().Replace("\"name\": \"ML\"", "\"name\": \"Outro\"");
+        var r = OddsApiIoMapeador.MontarLote([(Evento(semMl), Epl)], Ctx());
+        r.Lote.Mercados.Should().NotContain(m => m.Tipo == "dupla_chance" || m.Tipo == "1x2");
+    }
+
     // DC derivada do 1x2 do exchange (o que a The Odds API faria), so para provar que nao e o que sai aqui.
     private static decimal TheOddsApi_DCDerivadaDoExchange()
         => DuplaChance.Ingestao.TheOddsApi.TheOddsApiMapeador.DuplaChance(2.21m, 3.575m, 3.725m).X2;

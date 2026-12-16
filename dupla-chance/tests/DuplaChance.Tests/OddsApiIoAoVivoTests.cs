@@ -99,7 +99,7 @@ public sealed class OddsApiIoAoVivoTests
 
         var j = c.NoBook!;
         j.Jogo.Status.Should().Be(FixtureStatus.Live);
-        j.Mercados.Select(m => m.Mercado.Tipo).Should().BeEquivalentTo("1x2", "total_gols_2.5");
+        j.Mercados.Select(m => m.Mercado.Tipo).Should().BeEquivalentTo("1x2", "dupla_chance", "total_gols_2.5"); // DC derivada do 1x2 (sem nativa)
         j.Mercados.Should().OnlyContain(m => m.Mercado.AoVivo && m.Aberto);
         var antes = c.Preco("1x2:casa")!;
         // Varejo (1 casa): 1x2 com 6% + 2 pontos.

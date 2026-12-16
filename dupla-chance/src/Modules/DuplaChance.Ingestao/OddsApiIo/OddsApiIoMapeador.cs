@@ -6,10 +6,12 @@ using DuplaChance.Shared.Domain;
 namespace DuplaChance.Ingestao.OddsApiIo;
 
 /// <summary>Qual fonte ancorou um mercado (para log e testes).</summary>
+/// <param name="DerivadaDe1x2">Dupla chance derivada das probabilidades justas do 1x2 (fallback sem DC nativa); a ancora e a do 1x2.</param>
 public sealed record AncoraMercado(MarketId Mercado, string Tipo, NivelReferencia Nivel, IReadOnlyList<string> Casas,
-    FamiliaMercado Familia = FamiliaMercado.Resultado3Vias, TierAncora Tier = TierAncora.Sharp, decimal Margem = 0m)
+    FamiliaMercado Familia = FamiliaMercado.Resultado3Vias, TierAncora Tier = TierAncora.Sharp, decimal Margem = 0m,
+    bool DerivadaDe1x2 = false)
 {
-    public string Fonte => $"{ReferenciaSemVig.Rotulo(Nivel)}({string.Join("+", Casas)})";
+    public string Fonte => $"{ReferenciaSemVig.Rotulo(Nivel)}({string.Join("+", Casas)}){(DerivadaDe1x2 ? " derivada do 1x2" : "")}";
 }
 
 /// <summary>Lote mapeado do odds-api.io + a ancora de cada mercado.</summary>
@@ -28,7 +30,10 @@ public sealed record ContextoMapeamento(
 /// sem banco, sem relogio, sem log. Ids na convencao das outras fontes ({jogo}:{tipo}:{opcao}), jogo
 /// "oi-{id}", CompetitionId "odds-api-io:{sport_key do catalogo}" (Esportes.DoJogo decide o esporte).
 ///
-/// Mercados NATIVOS (nada derivado: a Dupla chance NAO sai do 1x2 nesta fonte):
+/// Mercados NATIVOS, com UMA excecao: a Dupla chance. Nativa tem prioridade; sem DC nativa valida de nenhuma casa
+/// (Bet365 e Betfair nao precificam DC), ela e DERIVADA das probabilidades JUSTAS do 1x2 (a referencia sem vig
+/// que ancorou o 1x2, nunca a odd ofertada): 1X = p_casa + p_empate, 12 = p_casa + p_fora, X2 = p_empate + p_fora
+/// (base soma-2), precificada com a margem da familia DuplaChance (= a do 1x2) e o tier da ancora do 1x2; min OddMinima.
 /// - futebol: "ML" {home,draw,away} -> "1x2"; "Double Chance" {home=1X, draw=12, away=X2} -> "dupla_chance";
 ///   "Both Teams To Score" {yes,no} -> "ambas_marcam"; "Totals" {hdp,over,under} -> "total_gols_{L}";
 ///   "Spread" {hdp(mandante),home,away} -> "handicap_{L}";
@@ -162,11 +167,18 @@ public static class OddsApiIoMapeador
             return r;
         }
 
-        void Adicionar(string tipo, string nome, Opcao[] opcoes, IEnumerable<(string Casa, OiMercado Mk, OiLinha Linha)> linhas, decimal alvo = 1m)
+        // Referencia sem vig do mercado (null = sem cotacao valida: o mercado fica de fora).
+        Referencia? Adicionar(string tipo, string nome, Opcao[] opcoes, IEnumerable<(string Casa, OiMercado Mk, OiLinha Linha)> linhas, decimal alvo = 1m)
         {
             var cotacoes = linhas.Select(x => Cotacao(x.Casa, x.Mk, x.Linha, opcoes)).Where(c => c is not null).Cast<CotacaoCasa>().ToList();
-            if (ReferenciaSemVig.Escolher(cotacoes, o.Referencia, ctx.Niveis, alvo) is not { } r) return;
+            if (ReferenciaSemVig.Escolher(cotacoes, o.Referencia, ctx.Niveis, alvo) is not { } r) return null;
+            Publicar(tipo, nome, opcoes, r);
+            return r;
+        }
 
+        // Mercado + selecoes + precos (prob. justa -> precificador) + ancora.
+        void Publicar(string tipo, string nome, Opcao[] opcoes, Referencia r, bool derivada = false)
+        {
             var mercadoId = new MarketId($"{jogo.Id.Value}:{tipo}");
             var asOf = r.AtualizadoEm ?? ctx.Agora;
             var familia = FamiliasMercado.DoTipo(tipo, esporte);
@@ -178,7 +190,7 @@ public static class OddsApiIoMapeador
                 precos.Add(new Price(selecaoId, ctx.Precificador.Ofertar(r.Probabilidades[i], familia, r.Tier),
                     PriceState.Open, asOf.ToUnixTimeSeconds(), asOf));
             }
-            ancoras.Add(new AncoraMercado(mercadoId, tipo, r.Nivel, r.Casas, familia, r.Tier, ctx.Precificador.Margem(familia, r.Tier)));
+            ancoras.Add(new AncoraMercado(mercadoId, tipo, r.Nivel, r.Casas, familia, r.Tier, ctx.Precificador.Margem(familia, r.Tier), derivada));
         }
 
         // Moneyline / 1 linha so (sem hdp): a 1a linha do mercado de cada casa.
@@ -194,12 +206,12 @@ public static class OddsApiIoMapeador
         }
         else
         {
-            Adicionar("1x2", "Resultado final",
+            var r1x2 = Adicionar("1x2", "Resultado final",
                 [new("casa", m, "home"), new("empate", "Empate", "draw"), new("fora", v, "away")], Primeira(MercadoML));
             // Nativa: home=1X, draw=12, away=X2 (doc do order book/Retabet); aceita tambem chaves "1X/12/X2".
-            Adicionar("dupla_chance", "Dupla chance",
-                [new("1x", $"{m} ou empate", "home", "1X"), new("12", $"{m} ou {v}", "draw", "12"), new("x2", $"Empate ou {v}", "away", "X2")],
-                Primeira(MercadoDuplaChance), alvo: 2m);
+            Opcao[] opDc = [new("1x", $"{m} ou empate", "home", "1X"), new("12", $"{m} ou {v}", "draw", "12"), new("x2", $"Empate ou {v}", "away", "X2")];
+            if (Adicionar("dupla_chance", "Dupla chance", opDc, Primeira(MercadoDuplaChance), alvo: 2m) is null && r1x2 is not null)
+                Publicar("dupla_chance", "Dupla chance", opDc, DuplaChanceDe1x2(r1x2), derivada: true);
             Adicionar("ambas_marcam", "Ambas marcam",
                 [new("sim", "Sim", "yes"), new("nao", "Não", "no")], Primeira(MercadoAmbasMarcam));
         }
@@ -272,6 +284,16 @@ public static class OddsApiIoMapeador
                     g.GroupBy(x => x.Casa).Select(cg => cg.First()));
             }
         }
+    }
+
+    /// <summary>
+    /// Dupla chance a partir da referencia JUSTA do 1x2 (casa, empate, fora; soma 1): 1X = casa+empate,
+    /// 12 = casa+fora, X2 = empate+fora (soma 2). Mesma ancora (nivel, casas, tier, hora) do 1x2.
+    /// </summary>
+    public static Referencia DuplaChanceDe1x2(Referencia r1x2)
+    {
+        var p = r1x2.Probabilidades;
+        return r1x2 with { Probabilidades = [p[0] + p[1], p[0] + p[2], p[1] + p[2]] };
     }
 
     /// <summary>Slug ascii minusculo (sem ':' nem '_', que separam id e linha).</summary>
