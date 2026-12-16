@@ -113,8 +113,7 @@ public sealed class LiquidacaoService
                 selecao.Apurar(resultado, placar: null); // ja apurada: no-op
 
             agora = agora.ToUniversalTime();
-            var (status, valorPago) = CalculoRetorno.Calcular(
-                bilhete.Valor, bilhete.Selecoes.Select(s => (s.Odd, s.ResultadoApurado)).ToList());
+            var (status, valorPago) = Retorno(bilhete);
             Fechar(bilhete, status, valorPago, agora);
             var liquidado = Estado(bilhete, liquidou: true);
 
@@ -252,7 +251,7 @@ public sealed class LiquidacaoService
 
                 // Bilhete ja liquidado (ex.: multipla que perdeu em outro jogo): so grava o resultado da perna.
                 var (status, valorPago) = bilhete.Status == StatusBilhete.Aberto
-                    ? CalculoRetorno.Calcular(bilhete.Valor, bilhete.Selecoes.Select(s => (s.Odd, s.ResultadoApurado)).ToList())
+                    ? Retorno(bilhete)
                     : (StatusBilhete.Aberto, 0m);
 
                 if (status == StatusBilhete.Aberto)
@@ -309,6 +308,9 @@ public sealed class LiquidacaoService
         try
         {
             agora = agora.ToUniversalTime();
+            // Estado fresco do banco DEPOIS da trava: o job leu as selecoes antes, e o motor interno (ou o gerente)
+            // pode ter apurado outra perna/fechado o bilhete nesse meio tempo. Nada de decidir com entidade velha.
+            _db.ChangeTracker.Clear();
             var ids = vereditos.Keys.ToList();
             var bilhetes = _db.Bilhetes.Include(b => b.Selecoes)
                 .Where(b => b.Selecoes.Any(s => ids.Contains(s.Id)))
@@ -327,7 +329,7 @@ public sealed class LiquidacaoService
                 if (aplicadas.Count == 0) continue;
 
                 var (status, valorPago) = bilhete.Status == StatusBilhete.Aberto
-                    ? CalculoRetorno.Calcular(bilhete.Valor, bilhete.Selecoes.Select(s => (s.Odd, s.ResultadoApurado)).ToList())
+                    ? Retorno(bilhete)
                     : (StatusBilhete.Aberto, 0m);
                 if (status == StatusBilhete.Aberto)
                 {
@@ -357,14 +359,27 @@ public sealed class LiquidacaoService
 
     /// <summary>
     /// O provedor externo desistiu da selecao (ingradavel e final): passa para o gerente, com o motivo, pelo
-    /// mesmo alerta da liquidacao manual (log + auditoria LiquidacaoPendenteManual). A selecao segue retida.
+    /// mesmo alerta da liquidacao manual (log + auditoria LiquidacaoPendenteManual), UMA vez (marca persistida na
+    /// selecao). A selecao segue retida para o gerente.
     /// </summary>
     public void EncaminharAoGerente(long selecaoId, string motivo, DateTimeOffset agora)
     {
-        var s = _db.Set<BilheteSelecao>().FirstOrDefault(x => x.Id == selecaoId);
-        if (s is null || s.Resultado is not null) return;
-        var bilhete = _db.Bilhetes.First(b => b.Id == s.BilheteId);
-        AlertarManual(bilhete, s, new PlacarFinal(s.PlacarCasa ?? 0, s.PlacarFora ?? 0), agora.ToUniversalTime(), motivo);
+        _trava.Semaforo.Wait();
+        try
+        {
+            _db.ChangeTracker.Clear();
+            var s = _db.Set<BilheteSelecao>().FirstOrDefault(x => x.Id == selecaoId);
+            if (s is null || !s.MarcarEncaminhadaAoGerente(agora.ToUniversalTime())) return; // ja entregue: sem 2o alerta
+            _db.SaveChanges();
+            var bilhete = _db.Bilhetes.First(b => b.Id == s.BilheteId);
+            // Bilhete ja fechado (ex.: multipla que perdeu noutra perna): nada a decidir, sem alerta.
+            if (bilhete.Status == StatusBilhete.Aberto)
+                AlertarManual(bilhete, s, new PlacarFinal(s.PlacarCasa ?? 0, s.PlacarFora ?? 0), agora.ToUniversalTime(), motivo);
+        }
+        finally
+        {
+            _trava.Semaforo.Release();
+        }
     }
 
     /// <summary>Resultado da selecao, ou null quando o mercado nao e liquidavel automaticamente.</summary>
@@ -401,6 +416,20 @@ public sealed class LiquidacaoService
                 ["mercado"] = tipo,
                 ["motivo"] = motivo ?? "mercado não liquidável automaticamente: aguardando liquidação manual",
             }, agora), _log);
+    }
+
+    /// <summary>
+    /// Retorno pelo tipo do bilhete: simples/multipla pelo produto das pernas (CalculoRetorno); Criar Aposta como
+    /// UNIDADE (CalculoCriarAposta: odd do combo, ou re-precificada pelo modelo se alguma perna anulou).
+    /// </summary>
+    public static (StatusBilhete Status, decimal ValorPago) Retorno(Bilhete bilhete)
+    {
+        if (bilhete.Tipo == BetType.CriarAposta)
+        {
+            var (st, valor, _) = CalculoCriarAposta.Calcular(bilhete);
+            return (st, valor);
+        }
+        return CalculoRetorno.Calcular(bilhete.Valor, bilhete.Selecoes.Select(s => (s.Odd, s.ResultadoApurado)).ToList());
     }
 
     /// <summary>Credita o retorno (se houver) e so depois marca e grava o bilhete.</summary>
@@ -454,6 +483,13 @@ public sealed class LiquidacaoService
     {
         if (_auditoria is null)
             return;
+        if (bilhete.Tipo == BetType.CriarAposta)
+        {
+            detalhes["tipo"] = "CriarAposta";
+            detalhes["oddCombinada"] = bilhete.OddTotal.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture);
+            if (bilhete.Valor > 0 && bilhete.ValorPago is { } pago && pago > 0)
+                detalhes["oddLiquidada"] = Math.Round(pago / bilhete.Valor, 2).ToString("0.00", System.Globalization.CultureInfo.InvariantCulture);
+        }
         detalhes["resultado"] = bilhete.Status.ToString();
         detalhes["premioCreditado"] = DetalheAuditoria.Dinheiro(bilhete.ValorPago ?? 0m);
         detalhes["liquidadoEm"] = bilhete.LiquidadoEm?.ToString("O");

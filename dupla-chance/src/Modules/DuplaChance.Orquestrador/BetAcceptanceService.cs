@@ -40,6 +40,20 @@ public sealed class EsperaAceiteAoVivo : IEsperaAceiteAoVivo
 /// </summary>
 public sealed class BetAcceptanceService : IBetAcceptanceService
 {
+    /// <summary>Inicio fixo do motivo da regra "uma selecao por jogo" (o front e os testes se apoiam nele).</summary>
+    public const string PrefixoMotivoMesmoJogo = "múltipla aceita uma seleção por jogo";
+
+    /// <summary>
+    /// "múltipla aceita uma seleção por jogo: Flamengo x Corinthians tem 2 seleções no bilhete. Remova uma ou aposte
+    /// em simples (combinar seleções do mesmo jogo será o Criar Aposta)."
+    /// </summary>
+    public static string MotivoMesmoJogo(SelectionLink exemplo, int quantas)
+    {
+        var jogo = exemplo.Mandante is { Length: > 0 } m && exemplo.Visitante is { Length: > 0 } v ? $"{m} x {v}" : exemplo.FixtureId.Value;
+        return $"{PrefixoMotivoMesmoJogo}: {jogo} tem {quantas} seleções no bilhete. Remova uma ou aposte em simples "
+               + "(combinar seleções do mesmo jogo será o Criar Aposta).";
+    }
+
     private readonly OrquestradorDbContext _db;
     private readonly IContaPort _contas;
     private readonly IOddsIngestionPort _odds;
@@ -48,12 +62,14 @@ public sealed class BetAcceptanceService : IBetAcceptanceService
     private readonly TimeProvider _relogio;
     private readonly TimeSpan _atrasoAoVivo;
     private readonly IEsperaAceiteAoVivo _espera;
+    private readonly ICriarApostaPort? _criarAposta;
 
     public BetAcceptanceService(
         OrquestradorDbContext db, IContaPort contas, IOddsIngestionPort odds, IRiskEvaluator risco,
         IWalletService carteira, TimeProvider relogio,
-        IOptions<AceiteOpcoes>? opcoes = null, IEsperaAceiteAoVivo? espera = null)
+        IOptions<AceiteOpcoes>? opcoes = null, IEsperaAceiteAoVivo? espera = null, ICriarApostaPort? criarAposta = null)
     {
+        _criarAposta = criarAposta;
         _atrasoAoVivo = TimeSpan.FromSeconds(Math.Max(0, (opcoes?.Value ?? new AceiteOpcoes()).AtrasoAceiteAoVivoSegundos));
         _espera = espera ?? new EsperaAceiteAoVivo();
         _db = db;
@@ -83,6 +99,9 @@ public sealed class BetAcceptanceService : IBetAcceptanceService
         if (!_contas.PodeApostar(aposta.Cliente))
             return Recusar("conta bloqueada");
 
+        if (aposta.Tipo == BetType.CriarAposta)
+            return ApostarCriarAposta(aposta, bilheteId);
+
         // 2) Catalogo da casa: o mercado e o jogo de cada selecao vem do book, nunca do cliente.
         var vinculos = new List<SelectionLink>(aposta.Selecoes.Count);
         foreach (var s in aposta.Selecoes)
@@ -95,8 +114,10 @@ public sealed class BetAcceptanceService : IBetAcceptanceService
 
         // Selecoes do mesmo jogo sao correlacionadas: multiplicar as odds pagaria a mais.
         // (Aposta combinada do mesmo jogo, com odd propria, e o "Criar Aposta", que fica para depois.)
-        if (aposta.Tipo == BetType.Multipla && vinculos.Select(v => v.FixtureId).Distinct().Count() < vinculos.Count)
-            return Recusar("seleções do mesmo jogo não podem compor múltipla");
+        // Regra da multipla PADRAO (entre jogos): UMA selecao por jogo. Mensagem diz qual jogo repetiu.
+        if (aposta.Tipo == BetType.Multipla
+            && vinculos.GroupBy(v => v.FixtureId).FirstOrDefault(g => g.Count() > 1) is { } repetido)
+            return Recusar(MotivoMesmoJogo(repetido.First(), repetido.Count()));
 
         // 3) Precos da casa: jogo ainda nao comecou, mercado aberto, selecao disponivel e odd igual a
         //    que o cliente viu. O inicio vem do catalogo da casa e o "agora" do relogio do app: esta e a
@@ -166,6 +187,11 @@ public sealed class BetAcceptanceService : IBetAcceptanceService
             premioPotencial, mesaDeRisco, mesaDeRisco ? decisao.Motivo : null,
             _relogio.GetUtcNow(), selecoes);
 
+        return Gravar(bilhete);
+    }
+
+    private PlacementResult Gravar(Bilhete bilhete)
+    {
         _db.Bilhetes.Add(bilhete);
         try
         {
@@ -175,13 +201,57 @@ public sealed class BetAcceptanceService : IBetAcceptanceService
         {
             // Corrida: a mesma requisicao chegou duas vezes ao mesmo tempo e a outra gravou antes.
             _db.Entry(bilhete).State = EntityState.Detached;
-            var gravado = _db.Bilhetes.AsNoTracking().FirstOrDefault(b => b.Id == bilheteId);
+            var gravado = _db.Bilhetes.AsNoTracking().FirstOrDefault(b => b.Id == bilhete.Id);
             if (gravado is null)
                 throw; // a falha foi outra coisa
             return Aceito(gravado);
         }
 
         return Aceito(bilhete);
+    }
+
+    /// <summary>
+    /// Criar Aposta (same-game, pre-jogo): a casa cota de novo (ICriarApostaPort valida escopo, jogo unico,
+    /// mercados abertos e a compatibilidade das pernas) e confere a odd COMBINADA vista. A odd do bilhete e a do
+    /// combo (probabilidade conjunta do modelo de gols), NUNCA o produto das pernas. O risco ve essa odd. O
+    /// bilhete guarda os parametros do modelo para re-precificar se uma perna anular na liquidacao.
+    /// </summary>
+    private PlacementResult ApostarCriarAposta(BetSlipInput aposta, Guid bilheteId)
+    {
+        if (_criarAposta is null)
+            return Recusar("Criar Aposta indisponível");
+        var r = _criarAposta.Cotar(aposta.Selecoes.Select(s => s.SelectionId).ToList());
+        if (r.Cotacao is not { } c)
+            return Recusar(r.Motivo ?? "Criar Aposta recusado");
+        if (c.Inicio <= _relogio.GetUtcNow())
+            return Recusar("jogo já começou");
+        if (aposta.OddCombinadaVista is not { } vista)
+            return Recusar("informe a odd combinada do Criar Aposta");
+        if (vista != c.Odd)
+            return Recusar("odd mudou");
+
+        var selecoes = c.Pernas.Select(p =>
+        {
+            var s = new BilheteSelecao(c.Jogo.Value, p.MarketId.Value, p.SelectionId.Value, p.OddReferencia, 0);
+            s.Descrever(c.Mandante, c.Visitante, c.Competicao, p.NomeMercado, p.Rotulo, p.Linha);
+            return s;
+        }).ToList();
+
+        var decisao = _risco.Avaliar(new BetContext(aposta, c.Odd));
+        if (decisao.Resultado == RiskOutcome.Recusar)
+            return Recusar(decisao.Motivo ?? "recusada pelo risco");
+        var mesaDeRisco = decisao.Resultado == RiskOutcome.Descarregar;
+
+        if (!_carteira.TemCredito(aposta.Cliente, aposta.Valor))
+            return Recusar("crédito insuficiente");
+        _carteira.ReservarAposta(aposta.Cliente, aposta.Valor, $"aposta:{bilheteId}");
+
+        var bilhete = new Bilhete(
+            bilheteId, aposta.Cliente.Value, aposta.RequestId, BetType.CriarAposta, aposta.Valor.Amount, c.Odd,
+            Math.Round(aposta.Valor.Amount * c.Odd, 2, MidpointRounding.AwayFromZero), mesaDeRisco,
+            mesaDeRisco ? decisao.Motivo : null, _relogio.GetUtcNow(), selecoes);
+        bilhete.DefinirCriarAposta(c.Modelo, c.Margem, c.OddBase);
+        return Gravar(bilhete);
     }
 
     /// <summary>Mercado aberto, selecao com preco aberto e odd igual a vista; senao o motivo da recusa.</summary>
@@ -207,6 +277,8 @@ public sealed class BetAcceptanceService : IBetAcceptanceService
             BetType.Simples => "aposta simples deve ter exatamente uma seleção",
             BetType.Multipla when aposta.Selecoes.Count >= 2 => null,
             BetType.Multipla => "aposta múltipla deve ter pelo menos duas seleções",
+            BetType.CriarAposta when aposta.Selecoes.Count >= 2 => null,
+            BetType.CriarAposta => "Criar Aposta precisa de pelo menos duas seleções do mesmo jogo",
             _ => "tipo de aposta não suportado",
         };
     }

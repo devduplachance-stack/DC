@@ -9,7 +9,7 @@ namespace DuplaChance.Ingestao.OddsApiIo;
 /// <summary>Como uma conexao terminou: fechamento (codigo/motivo), recusa do handshake ou resync pedido.</summary>
 public sealed record FimConexaoWs(
     int? Codigo, string? Motivo, HttpStatusCode? Recusa = null, TimeSpan? RetryAfter = null, bool Resync = false,
-    TimeSpan Duracao = default, bool SemLigas = false);
+    TimeSpan Duracao = default, bool SemEsportes = false);
 
 /// <summary>
 /// Ao vivo do odds-api.io pelo WebSocket (Feed:Fonte=oddsapiio + Feed:OddsApiIo:WebSocket=true). IHostedService
@@ -17,8 +17,10 @@ public sealed record FimConexaoWs(
 /// 3a derruba a mais antiga com 1008). O pre-jogo segue pelo REST (OddsApiIoFeedSource).
 ///
 /// URL: channels=odds,scores,status (allowlist: sem "odds" nao vem odds), markets (obrigatorio no canal odds; a
-/// uniao dos mercados dos esportes ativos, max 40), leagues (as ligas do catalogo com eventos, max 20; leagues e
-/// eventIds sao exclusivos), status=live, includeOrderBook=true (Betfair), replayComplete=true e lastSeq.
+/// uniao dos mercados dos esportes ativos, max 40), sport (os esportes ativos, max 10: TODAS as ligas ao vivo deles,
+/// sem o teto de 20 do filtro leagues), status=live, includeOrderBook=true (Betfair), replayComplete=true e lastSeq.
+/// Evento de liga que a casa nao oferece (fora do catalogo) e ignorado na ingestao: a varredura /events live ja o
+/// marca como ignorado (sem custo extra), e um id novo entre varreduras custa um GET /events/{id}, uma vez.
 ///
 /// Leitura num laco rapido que so enfileira; um worker processa (ProcessadorAoVivo), como a doc pede para nao
 /// deixar de responder os pings. Ao conectar (e a cada VarreduraAoVivoSegundos): GET /events live (placar/status
@@ -79,11 +81,12 @@ public sealed class OddsApiIoAoVivo : BackgroundService
         return string.Join(',', todos.Take(40));
     }
 
-    /// <summary>Query da conexao (sem a chave, que o client poe). Null = nenhuma liga do catalogo com eventos.</summary>
-    public string? Query(IReadOnlyList<string> ligas, long? lastSeq)
+    /// <summary>Query da conexao (sem a chave, que o client poe). Filtro por sport (slugs, max 10). Null = sem esporte.</summary>
+    public string? Query(long? lastSeq)
     {
-        if (ligas.Count == 0) return null;
-        var q = $"channels=odds,scores,status&markets={Uri.EscapeDataString(Mercados())}&leagues={Uri.EscapeDataString(string.Join(',', ligas.Take(20)))}" +
+        var esportes = Esportes().Select(e => e.Sport).ToList();
+        if (esportes.Count == 0) return null;
+        var q = $"channels=odds,scores,status&markets={Uri.EscapeDataString(Mercados())}&sport={Uri.EscapeDataString(string.Join(',', esportes))}" +
                 "&status=live&includeOrderBook=true&replayComplete=true";
         return lastSeq is { } s ? $"{q}&lastSeq={s}" : q;
     }
@@ -141,7 +144,7 @@ public sealed class OddsApiIoAoVivo : BackgroundService
             inicial.TotalSeconds * Math.Pow(2, Math.Max(0, falhas - 1)) * (0.8 + 0.4 * Math.Clamp(jitter, 0, 1))));
         if (exp < inicial) exp = inicial;
 
-        if (fim.SemLigas) return TimeSpan.FromSeconds(Math.Max(60, o.VarreduraAoVivoSegundos));
+        if (fim.SemEsportes) return TimeSpan.FromSeconds(Math.Max(60, o.VarreduraAoVivoSegundos));
         if (fim.Resync) return inicial;
         if (fim.Recusa is { } status)
             return status switch
@@ -165,13 +168,12 @@ public sealed class OddsApiIoAoVivo : BackgroundService
     /// <summary>Uma conexao, do handshake ao fechamento. Publico para teste.</summary>
     public async Task<FimConexaoWs> ConectarUmaVezAsync(CancellationToken ct)
     {
-        var ligas = await LigasDoAoVivoAsync(ct);
         var lastSeq = _proc.LastSeq;
-        var query = Query(ligas, lastSeq);
+        var query = Query(lastSeq);
         if (query is null)
         {
-            _log.LogInformation("odds-api.io WS: nenhuma liga do catalogo com eventos agora; sem conexao");
-            return new FimConexaoWs(null, null, SemLigas: true);
+            _log.LogWarning("odds-api.io WS: nenhum esporte configurado (Feed:OddsApiIo:Mercados); sem conexao");
+            return new FimConexaoWs(null, null, SemEsportes: true);
         }
 
         await using var conexao = _fabrica();
@@ -273,9 +275,10 @@ public sealed class OddsApiIoAoVivo : BackgroundService
             {
                 var ligas = (await LigasAsync(sport, ct))?.Ligas;
                 if (ligas is null) continue;
+                // Todas as ligas ao vivo do esporte chegam pelo WS: as do catalogo sao semeadas, as outras ficam
+                // marcadas como ignoradas (nem odds, nem placar, nem GET /events/{id} para elas).
                 foreach (var ev in await _cliente.EventosAsync(sport, agora.AddHours(-6), agora.AddMinutes(5), ct, "live"))
-                    if (ev.League?.Slug is { } s && ligas.PorSlug.TryGetValue(s, out var liga))
-                        _proc.Semear(ev, liga);
+                    _proc.Semear(ev, ev.League?.Slug is { } s && ligas.PorSlug.TryGetValue(s, out var liga) ? liga : null);
 
                 var abertos = _proc.EventosAbertos.ToHashSet();
                 if (abertos.Count == 0) continue;
@@ -330,18 +333,6 @@ public sealed class OddsApiIoAoVivo : BackgroundService
         }
         _proc.DefinirLastSeq(seq);
         _log.LogInformation("odds-api.io WS: snapshot REST de {N} jogos; reconectando com lastSeq {Seq}", ids.Count, seq);
-    }
-
-    /// <summary>Slugs das ligas do catalogo com eventos agora (as de mais eventos primeiro), max 20.</summary>
-    private async Task<IReadOnlyList<string>> LigasDoAoVivoAsync(CancellationToken ct)
-    {
-        var slugs = new List<(string Slug, int Eventos)>();
-        foreach (var (sport, _) in Esportes())
-            if (await LigasAsync(sport, ct) is { } r)
-                slugs.AddRange(r.Ligas.PorSlug.Keys.Select(s => (s, r.Eventos.GetValueOrDefault(s))).Where(x => x.Item2 > 0));
-        if (slugs.Count > 20)
-            _log.LogWarning("odds-api.io WS: {N} ligas do catalogo com eventos; o WebSocket aceita 20 (ficam as de mais eventos)", slugs.Count);
-        return slugs.OrderByDescending(x => x.Eventos).Select(x => x.Slug).Take(20).ToList();
     }
 
     private async Task<(ResolucaoLigas Ligas, Dictionary<string, int> Eventos)?> LigasAsync(string sport, CancellationToken ct)

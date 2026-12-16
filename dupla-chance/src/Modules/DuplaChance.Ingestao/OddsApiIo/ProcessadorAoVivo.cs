@@ -286,7 +286,8 @@ public sealed class ProcessadorAoVivo : IEstadoAoVivo
     {
         if (e.Jogo is null) return;
         var agora = _relogio.GetUtcNow();
-        var fim = ResultadoOddsApiIo.Encerramento(e.Jogo.Id, Esportes.DoJogo(e.Jogo), status, e.Placar, agora);
+        var fim = ResultadoOddsApiIo.Encerramento(e.Jogo.Id, Esportes.DoJogo(e.Jogo), status, e.Placar, agora,
+            ResultadoOddsApiIo.MelhorDe(e.Jogo.CompetitionId));
         if (fim is null)
         {
             _log.LogWarning("odds-api.io: {Jogo} {Status} sem placar completo ({Placar}); nao liquidado automaticamente ainda",
@@ -300,7 +301,7 @@ public sealed class ProcessadorAoVivo : IEstadoAoVivo
         e.Encerrado = true;
         if (replacedBy is { } novo)
             _log.LogWarning("odds-api.io: {Jogo} re-emitido como {Novo}; o antigo e cancelado (apostas devolvidas)", e.Jogo.Id.Value, novo);
-        _book.Atualizar(new LoteOdds([e.Jogo with { Status = fim.Status == StatusEncerramento.Encerrado ? FixtureStatus.Finished : FixtureStatus.Abandoned }],
+        _book.Atualizar(new LoteOdds([e.Jogo with { Status = fim.Status is StatusEncerramento.Encerrado or StatusEncerramento.Desistencia ? FixtureStatus.Finished : FixtureStatus.Abandoned }],
             [], [], []), agora);
         _book.RemoverJogo(e.Jogo.Id);
         _log.LogInformation("odds-api.io: fim de jogo real {Jogo} {Placar} ({Status})", e.Jogo.Id.Value,

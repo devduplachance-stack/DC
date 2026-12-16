@@ -40,6 +40,10 @@ public sealed class IngestaoModule : IModule
         // hoje so a odds-api.io usa. O fator global segue na oferta (PriceBookOddsPort).
         services.Configure<PrecificacaoOpcoes>(config.GetSection(PrecificacaoOpcoes.Secao));
         services.TryAddSingleton<IPrecificador, Precificador>();
+        // Criar Aposta (same-game, futebol, pre-jogo): modelo de gols calibrado no book; qualquer fonte.
+        services.Configure<CriarApostaOpcoes>(config.GetSection(CriarApostaOpcoes.Secao));
+        services.AddSingleton<CriarApostaService>();
+        services.AddSingleton<ICriarApostaPort>(sp => sp.GetRequiredService<CriarApostaService>());
         RegistrarFonte(services, config);
 
         services.AddSingleton<AtualizadorPrecos>();
@@ -228,6 +232,15 @@ public sealed class IngestaoModule : IModule
         // Publico (vitrine do site): visitante ve jogos e odds sem login. So leitura do book; apostar,
         // saldo e conta continuam exigindo token.
         // Odd servida = odd ofertada (PriceBookOddsPort.Ofertar, com o fator global), a mesma que a aceitacao confere.
+        // Criar Aposta: cotacao da combinacao (publica, como a vitrine). A aceitacao cota de novo e confere a odd.
+        endpoints.MapPost("/api/ingestao/criar-aposta/cotar",
+            Results<Ok<CotacaoCriarApostaResposta>, UnprocessableEntity<CotacaoCriarApostaResposta>> (CotarCriarApostaRequest req, ICriarApostaPort criar) =>
+            {
+                var r = criar.Cotar((req.Selecoes ?? []).Select(s => new SelectionId(s)).ToList());
+                var corpo = CotacaoCriarApostaResposta.De(r);
+                return r.Cotacao is null ? TypedResults.UnprocessableEntity(corpo) : TypedResults.Ok(corpo);
+            }).WithTags("Ingestao");
+
         endpoints.MapGet("/api/ingestao/precos", Ok<List<PrecosJogoResposta>> (PriceBook book, PriceBookOddsPort odds, IServiceProvider sp) =>
             // Jogo encerrado ou abandonado nao e vitrine: sai da lista. (Os bilhetes guardam os nomes no aceite.)
             TypedResults.Ok(book.Listar().Where(j => j.Jogo.Status is not (FixtureStatus.Finished or FixtureStatus.Abandoned)).Select(j => new PrecosJogoResposta(

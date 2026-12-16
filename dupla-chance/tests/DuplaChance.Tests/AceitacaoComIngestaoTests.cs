@@ -120,7 +120,8 @@ public sealed class AceitacaoComIngestaoTests : IAsyncLifetime, IDisposable
             ("pal-sao", "pal-sao:ambas_marcam", "fla-cor:ambas_marcam:sim", 1.90m)));
 
         r.Status.Should().Be(PlacementStatus.Recusada);
-        r.Motivo.Should().Be("seleções do mesmo jogo não podem compor múltipla");
+        r.Motivo.Should().Be(BetAcceptanceService.PrefixoMotivoMesmoJogo + ": Flamengo x Corinthians tem 2 seleções no bilhete. "
+            + "Remova uma ou aposte em simples (combinar seleções do mesmo jogo será o Criar Aposta).");
         Saldo().Should().Be(500m);
         _bancoBilhetes.Db.Bilhetes.Should().BeEmpty();
     }

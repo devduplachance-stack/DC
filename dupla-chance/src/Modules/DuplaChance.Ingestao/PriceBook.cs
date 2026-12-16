@@ -327,6 +327,24 @@ public sealed class PriceBook
         }
     }
 
+    /// <summary>Copia de UM jogo (mercados e precos), como em Listar; null se o jogo nao esta no book.</summary>
+    public JogoNoBook? ObterJogo(FixtureId jogo)
+    {
+        lock (_trava)
+        {
+            if (!_jogos.TryGetValue(jogo, out var j)) return null;
+            return new JogoNoBook(j, _mercados.Values
+                .Where(m => m.FixtureId == j.Id)
+                .OrderBy(m => _ordemMercados[m.Id])
+                .Select(m => new MercadoNoBook(m, MercadoAbertoSemTrava(m.Id), _selecoes.Values
+                    .Where(s => s.MarketId == m.Id)
+                    .OrderBy(s => _ordemSelecoes[s.Id])
+                    .Select(s => new SelecaoNoBook(s, _precos.GetValueOrDefault(s.Id)))
+                    .ToList()))
+                .ToList());
+        }
+    }
+
     public (int Jogos, int Mercados, int Precos) Contagem()
     {
         lock (_trava)

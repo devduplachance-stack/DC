@@ -319,7 +319,7 @@ public sealed class AceitacaoApostaTests : IDisposable
 
         var r = _servico.Apostar(Pedido(BetType.Multipla, 100m, "req-1", 1.85m, 1.90m));
 
-        DeveRecusarSemReservar(r, "seleções do mesmo jogo não podem compor múltipla", saldoEsperado: 500m);
+        DeveRecusarSemReservar(r, $"{BetAcceptanceService.PrefixoMotivoMesmoJogo}: fla-cor tem 2 seleções", saldoEsperado: 500m);
     }
 
     [Fact]
@@ -338,7 +338,7 @@ public sealed class AceitacaoApostaTests : IDisposable
 
         var r = _servico.Apostar(aposta);
 
-        DeveRecusarSemReservar(r, "seleções do mesmo jogo não podem compor múltipla", saldoEsperado: 500m);
+        DeveRecusarSemReservar(r, BetAcceptanceService.PrefixoMotivoMesmoJogo, saldoEsperado: 500m);
     }
 
     [Fact]

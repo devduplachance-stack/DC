@@ -175,3 +175,27 @@ public interface ILiquidacaoExternaPort
     /// <summary>Gradea um lote (o provedor quebra em chamadas); um veredito por selecao pedida, na ordem.</summary>
     Task<IReadOnlyList<GradeExterna>> GradarAsync(IReadOnlyList<SelecaoGradeExterna> selecoes, CancellationToken ct);
 }
+
+// ===== ADITIVO: Criar Aposta (same-game, futebol, pre-jogo) =====
+
+/// <summary>Uma perna cotada: ids da casa, a odd de referencia (a da perna sozinha, so para exibir) e a descricao.</summary>
+public sealed record PernaCriarAposta(
+    SelectionId SelectionId, MarketId MarketId, decimal OddReferencia, string? NomeMercado, string? Rotulo, decimal? Linha);
+
+/// <summary>
+/// Cotacao de um Criar Aposta: odd OFERTADA (com o fator global), odd base (antes do fator), probabilidade conjunta
+/// do modelo de gols, margem aplicada e os parametros do modelo (gravados no bilhete para re-precificar se uma perna
+/// for anulada).
+/// </summary>
+public sealed record CotacaoCriarAposta(
+    FixtureId Jogo, decimal Odd, decimal OddBase, decimal Probabilidade, decimal Margem, ParametrosModeloGols Modelo,
+    IReadOnlyList<PernaCriarAposta> Pernas, string? Mandante, string? Visitante, string? Competicao, DateTimeOffset Inicio);
+
+/// <summary>Cotacao ou o motivo da recusa (perna fora do escopo, jogos diferentes, pernas incompativeis...).</summary>
+public sealed record ResultadoCriarAposta(CotacaoCriarAposta? Cotacao, string? Motivo);
+
+/// <summary>Precificador do Criar Aposta (Ingestao). Valida e cota as pernas server-side; nunca multiplica odds.</summary>
+public interface ICriarApostaPort
+{
+    ResultadoCriarAposta Cotar(IReadOnlyList<SelectionId> pernas);
+}

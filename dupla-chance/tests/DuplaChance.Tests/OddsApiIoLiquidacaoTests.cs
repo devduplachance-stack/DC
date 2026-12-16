@@ -28,8 +28,11 @@ public sealed class OddsApiIoLiquidacaoTests : IDisposable
     private const string Chave = "chave-grade-de-teste";
     private const long Id = 63017989;
     private const string Jogo = "oi-63017989";
+    private const long Id2 = 63017990;
+    private const string Jogo2 = "oi-63017990";
     private static readonly LigaResolvida Epl = new("england-premier-league", "soccer_epl", "Premier League", "Inglaterra", "premier-league");
-    private static readonly LigaResolvida Atp = new("atp-australian-open", "tennis_atp_australian_open", "ATP Australian Open", null, null);
+    private static readonly LigaResolvida Atp = new("atp-paris", "tennis_atp_paris", "ATP Paris", null, null);          // melhor de 3
+    private static readonly LigaResolvida Slam = new("atp-australian-open", "tennis_atp_australian_open", "ATP Australian Open", null, null); // melhor de 5
 
     private readonly CarteiraDbTeste _bancoCarteira = new();
     private readonly OrquestradorDbTeste _bancoBilhetes = new();
@@ -62,8 +65,14 @@ public sealed class OddsApiIoLiquidacaoTests : IDisposable
             new RiskEvaluator(Options.Create(new ParametrosRisco())), _carteira, _relogio,
             Options.Create(new AceiteOpcoes { AtrasoAceiteAoVivoSegundos = 0 }));
         _liquidacao = new LiquidacaoService(_bancoBilhetes.Db, _carteira, _auditoria, externa: _porta);
-        // Como o LiquidacaoAutomatica no app: fim de jogo publicado -> LiquidarJogo.
-        _fonte.JogoEncerrado += fim => _liquidacao.LiquidarJogo(fim, _relogio.Agora);
+        // Como o LiquidacaoAutomatica no app: fim de jogo publicado -> LiquidarJogo num ESCOPO NOVO (contexto novo),
+        // como em producao: nada de entidade velha rastreada de outra liquidacao (o grade grava em outro escopo).
+        _fonte.JogoEncerrado += fim =>
+        {
+            using var db = _bancoBilhetes.NovoContexto();
+            using var carteiraDb = _bancoCarteira.NovoContexto();
+            new LiquidacaoService(db, new WalletService(carteiraDb), _auditoria, externa: _porta).LiquidarJogo(fim, _relogio.Agora);
+        };
         _carteira.LiberarCredito(_cliente, new Money(500m), "credito:1");
     }
 
@@ -75,13 +84,41 @@ public sealed class OddsApiIoLiquidacaoTests : IDisposable
 
     // ---------- apoio ----------
 
-    private static string EventoJson(string sport, string status, string scores, string home = "Arsenal", string away = "Chelsea") => $$$"""
-        {"id": {{{Id}}}, "home": "{{{home}}}", "away": "{{{away}}}", "date": "2026-12-15T19:45:00Z", "status": "{{{status}}}",
+    private static string EventoJson(string sport, string status, string scores, string home = "Arsenal", string away = "Chelsea",
+        long id = Id) => $$$"""
+        {"id": {{{id}}}, "home": "{{{home}}}", "away": "{{{away}}}", "date": "2026-12-15T19:45:00Z", "status": "{{{status}}}",
          "sport": {"slug": "{{{sport}}}"}, "league": {"slug": "x"}, "scores": {{{scores}}} }
         """;
 
-    private static OiEvento Evento(string sport, string status, string scores)
-        => JsonSerializer.Deserialize<OiEvento>(EventoJson(sport, status, scores), new JsonSerializerOptions { PropertyNameCaseInsensitive = true })!;
+    private static OiEvento Evento(string sport, string status, string scores, long id = Id, string home = "Arsenal", string away = "Chelsea")
+        => JsonSerializer.Deserialize<OiEvento>(EventoJson(sport, status, scores, home, away, id), new JsonSerializerOptions { PropertyNameCaseInsensitive = true })!;
+
+    /// <summary>2o jogo (Liverpool x Everton), so 1x2, ao vivo 0-0.</summary>
+    private void SegundoJogoAoVivo()
+    {
+        _proc.Semear(Evento("football", "live", """{"home":0,"away":0,"periods":{}}""", Id2, "Liverpool", "Everton"), Epl);
+        _proc.Processar($$$"""
+            {"type":"created","seq":2,"timestamp":{{{Ts}}},"id":"{{{Id2}}}","bookie":"Bet365","markets":[
+              {"name":"ML","updatedAt":"2026-12-15T20:30:00Z","odds":[{"home":"2.00","draw":"3.40","away":"3.60"}]}]}
+            """);
+    }
+
+    private void StatusDe(long id, string status, string scores)
+        => _proc.Processar($$$"""{"type":"status","id":"{{{id}}}","timestamp":{{{Ts + 7000}}},"status":"{{{status}}}","scores":{{{scores}}}}""");
+
+    /// <summary>Multipla aceita; selecoes completas ("oi-..:tipo:opcao"). Devolve id e odd total.</summary>
+    private (Guid Id, decimal OddTotal) ApostarMultipla(decimal valor, params string[] selecoes)
+    {
+        var pernas = selecoes.Select(sel =>
+        {
+            var p = _odds.ObterPrecoAtual(new SelectionId(sel)) ?? throw new InvalidOperationException($"sem preco para {sel}");
+            return new BetSelectionInput(new FixtureId(sel.Split(':')[0]), new MarketId(sel[..sel.LastIndexOf(':')]),
+                new SelectionId(sel), p.Odd, p.Version);
+        }).ToList();
+        var r = _aceitacao.Apostar(new BetSlipInput(_cliente, BetType.Multipla, pernas, new Money(valor), $"req-{++_requisicao}"));
+        r.Status.Should().Be(PlacementStatus.Aceita, r.Motivo);
+        return (r.BetId!.Value.Value, pernas.Aggregate(1m, (a, x) => a * x.OddVista));
+    }
 
     /// <summary>Jogo de futebol ao vivo 0-0 com 1x2, total 2.5, escanteios 9.5 e cartoes (spread -0.5), so Bet365.</summary>
     private void FutebolAoVivo(long seq = 1, long? ts = null)
@@ -200,6 +237,93 @@ public sealed class OddsApiIoLiquidacaoTests : IDisposable
         Bilhete(id).ValorPago.Should().Be(Math.Round(100m * odd, 2));
         var r = _bancoBilhetes.Db.ResultadosJogo.Single(x => x.JogoId == Jogo);
         (r.SetsCasa, r.SetsFora, r.PlacarCasa, r.PlacarFora).Should().Be((2, 1, 16, 16));
+    }
+
+    /// <summary>Jogo de tenis ao vivo com Vencedor e Total de games 22.5 (Bet365).</summary>
+    private void TenisAoVivo(LigaResolvida liga)
+    {
+        _proc.Semear(Evento("tennis", "live", """{"home":0,"away":0,"periods":{}}"""), liga);
+        _proc.Processar($$$"""
+            {"type":"created","seq":1,"timestamp":{{{Ts}}},"id":"{{{Id}}}","bookie":"Bet365","markets":[
+              {"name":"ML","updatedAt":"2026-12-15T20:30:00Z","odds":[{"home":"1.60","away":"2.40"}]},
+              {"name":"Totals (Games)","updatedAt":"2026-12-15T20:30:00Z","odds":[{"hdp":22.5,"over":"1.90","under":"1.90"}]}]}
+            """);
+    }
+
+    private static string Vencedor => DuplaChance.Ingestao.TheOddsApi.TheOddsApiMapeador.TipoVencedorTenis;
+
+    [Fact]
+    public void Desistencia_quando_o_feed_credita_a_partida_vencedor_automatico_e_games_devolvidos()
+    {
+        TenisAoVivo(Atp);
+        var (casa, odd) = Apostar(100m, $"{Vencedor}:casa");
+        var (fora, _) = Apostar(50m, $"{Vencedor}:fora");
+        var (games, _) = Apostar(40m, "total_games_22.5:mais");
+
+        // Retirement no 2o set: sets do feed 2-0 (a partida creditada ao mandante), mas p2 aberto (4-2).
+        Status("settled", """{"home":2,"away":0,"periods":{"p1":{"home":6,"away":3},"p2":{"home":4,"away":2}}}""");
+
+        Bilhete(casa).Status.Should().Be(StatusBilhete.Ganho);
+        Bilhete(casa).ValorPago.Should().Be(Math.Round(100m * odd, 2));
+        Bilhete(fora).Status.Should().Be(StatusBilhete.Perdido);
+        Bilhete(games).Status.Should().Be(StatusBilhete.Devolvido, "games devolvidos na desistencia");
+        var r = _bancoBilhetes.Db.ResultadosJogo.Single();
+        (r.Status, r.VencedorDesistencia, r.SetsCasa, r.SetsFora).Should().Be((StatusEncerramento.Desistencia, "casa", 1, 0));
+        _auditoria.Eventos.Should().NotContain(e => e.Acao == AcaoAuditoria.LiquidacaoPendenteManual);
+    }
+
+    [Fact]
+    public void Desistencia_sem_o_feed_dizer_quem_avanca_vai_ao_gerente_so_no_vencedor()
+    {
+        TenisAoVivo(Atp);
+        var (casa, _) = Apostar(100m, $"{Vencedor}:casa");
+        var (games, _) = Apostar(40m, "total_games_22.5:menos");
+
+        // Sets 1-0 (so o fechado), p2 aberto: desistencia, mas o feed nao diz quem avancou.
+        Status("settled", """{"home":1,"away":0,"periods":{"p1":{"home":6,"away":3},"p2":{"home":1,"away":2}}}""");
+
+        Bilhete(games).Status.Should().Be(StatusBilhete.Devolvido);
+        var sel = Bilhete(casa).Selecoes.Single();
+        (Bilhete(casa).Status, sel.AguardandoManual).Should().Be((StatusBilhete.Aberto, true));
+        _auditoria.Eventos.Should().ContainSingle(e => e.Acao == AcaoAuditoria.LiquidacaoPendenteManual && e.BilheteId == casa);
+    }
+
+    [Fact]
+    public void Walkover_sem_set_jogado_devolve_tudo()
+    {
+        TenisAoVivo(Atp);
+        var (casa, _) = Apostar(100m, $"{Vencedor}:casa");
+        Status("settled", """{"home":0,"away":0,"periods":{}}""");
+        Bilhete(casa).Status.Should().Be(StatusBilhete.Devolvido);
+        Saldo().Should().Be(500m);
+    }
+
+    [Fact]
+    public void Grand_slam_e_melhor_de_5_e_2_a_1_entre_sets_nao_e_vitoria()
+    {
+        TenisAoVivo(Slam);
+        var (casa, _) = Apostar(100m, $"{Vencedor}:casa");
+
+        // Desistencia entre o 3o e o 4o set: 2-1 com todos os sets fechados NAO fecha um melhor de 5.
+        Status("settled", """{"home":2,"away":1,"periods":{"p1":{"home":6,"away":3},"p2":{"home":3,"away":6},"p3":{"home":7,"away":6}}}""");
+
+        _bancoBilhetes.Db.ResultadosJogo.Single().Status.Should().Be(StatusEncerramento.Desistencia);
+        Bilhete(casa).Selecoes.Single().AguardandoManual.Should().BeTrue("o feed nao creditou a partida a ninguem");
+    }
+
+    [Theory]
+    [InlineData("""{"home":2,"away":0,"periods":{"p1":{"home":6,"away":3},"p2":{"home":7,"away":5}}}""", "Encerrado", null)]
+    [InlineData("""{"home":1,"away":0,"periods":{"p1":{"home":3,"away":2},"p2":{"home":6,"away":3}}}""", null, null)] // set do meio aberto
+    [InlineData("""{"home":0,"away":0,"periods":{"p1":{"home":6,"away":3}}}""", null, null)]                         // sets nao batem com os pN
+    [InlineData("""{"home":null,"away":null}""", null, null)]                                                         // settled sem resultado
+    [InlineData("""{"home":0,"away":2,"periods":{"p1":{"home":2,"away":6},"p2":{"home":0,"away":1}}}""", "Desistencia", "fora")]
+    public void Leitura_do_placar_de_tenis(string scores, string? status, string? avanca)
+    {
+        var ev = Evento("tennis", "settled", scores);
+        var fim = ResultadoOddsApiIo.Encerramento(new FixtureId(Jogo), Esportes.Tenis, "settled", ev.Scores, Agora, melhorDe: 3);
+        fim?.Status.ToString().Should().Be(status);
+        if (status is null) fim.Should().BeNull();
+        fim?.VencedorDesistencia.Should().Be(avanca);
     }
 
     [Fact]
@@ -434,6 +558,17 @@ public sealed class OddsApiIoLiquidacaoTests : IDisposable
     }
 
     [Fact]
+    public void Props_seguem_desligados_no_codigo_e_no_appsettings_ate_validar_o_formato_real()
+    {
+        new OddsApiIoOpcoes().Props.Should().BeFalse();
+        var dir = new DirectoryInfo(AppContext.BaseDirectory);
+        while (dir is not null && !File.Exists(Path.Combine(dir.FullName, "src", "DuplaChance.Api", "appsettings.json"))) dir = dir.Parent;
+        var json = JsonDocument.Parse(File.ReadAllText(Path.Combine(dir!.FullName, "src", "DuplaChance.Api", "appsettings.json")));
+        json.RootElement.GetProperty("Feed").GetProperty("OddsApiIo").GetProperty("Props").GetBoolean().Should().BeFalse();
+        new OddsApiIoOpcoes().MercadosAtivos().Values.Should().NotContain(v => v.Contains("Player Props"));
+    }
+
+    [Fact]
     public void Props_exigem_a_flag_e_o_label_servido()
     {
         var s = new SelecaoGradeExterna("9", Jogo, "prop_lebron-james-points_25.5", "mais", "LeBron James (Points)");
@@ -468,6 +603,179 @@ public sealed class OddsApiIoLiquidacaoTests : IDisposable
     {
         var g = LiquidacaoExternaOddsApiIo.Converter("1", new OiGrade("1", Id, result, null, Final: final));
         (g.Resultado, g.Final, g.Ingradavel).Should().Be((esperado, final, ingradavel));
+    }
+
+    // ========== Fontes mistas: perna de placar (interno) + perna de escanteio (grade) ==========
+
+    private const string Escanteio = Jogo + ":escanteios_total_9.5:mais";
+    private const string Resultado2 = Jogo2 + ":1x2:casa";
+    private const string FtZero = """{"home":0,"away":0,"periods":{"ft":{"home":0,"away":0}}}""";
+
+    [Fact]
+    public async Task Mista_perde_cedo_pela_perna_interna_com_a_externa_ainda_pendente()
+    {
+        FutebolAoVivo(); SegundoJogoAoVivo();
+        var (id, _) = ApostarMultipla(100m, Escanteio, Resultado2);
+
+        StatusDe(Id2, "settled", """{"home":0,"away":1,"periods":{"ft":{"home":0,"away":1}}}"""); // perna interna perde
+
+        Bilhete(id).Status.Should().Be(StatusBilhete.Perdido, "qualquer perna perdida fecha o bilhete na hora");
+        Bilhete(id).Selecoes.Single(s => s.SelectionId == Escanteio).Resultado.Should().BeNull("a externa nem terminou");
+
+        // A externa chega depois (ganha): so grava a perna; nada a pagar, sem alerta.
+        Status("settled", FtZero);
+        _grade.Responder = _ => ("won", null, true);
+        await Job().PassoAsync(default);
+        Bilhete(id).Status.Should().Be(StatusBilhete.Perdido);
+        Bilhete(id).Selecoes.Single(s => s.SelectionId == Escanteio).Resultado.Should().Be(SettlementResult.Won);
+        Premios().Should().Be(0);
+        Saldo().Should().Be(400m);
+    }
+
+    [Fact]
+    public async Task Mista_perde_cedo_pela_perna_externa_com_a_interna_ainda_em_jogo()
+    {
+        FutebolAoVivo(); SegundoJogoAoVivo();
+        var (id, _) = ApostarMultipla(100m, Escanteio, Resultado2);
+        Status("settled", FtZero);
+        _grade.Responder = _ => ("lost", null, true);
+
+        await Job().PassoAsync(default);
+
+        Bilhete(id).Status.Should().Be(StatusBilhete.Perdido);
+        StatusDe(Id2, "settled", """{"home":3,"away":0,"periods":{"ft":{"home":3,"away":0}}}""");
+        Bilhete(id).Status.Should().Be(StatusBilhete.Perdido);
+        Premios().Should().Be(0);
+    }
+
+    [Theory]
+    [InlineData(true)]  // interna termina primeiro: o motor interno NAO fecha (externa pendente)
+    [InlineData(false)] // externa decide primeiro: o grade NAO fecha (interna em jogo)
+    public async Task Mista_ganha_tudo_so_paga_com_as_duas_fontes_finais_e_uma_vez(bool internaPrimeiro)
+    {
+        FutebolAoVivo(); SegundoJogoAoVivo();
+        var (id, oddTotal) = ApostarMultipla(100m, Escanteio, Resultado2);
+        _grade.Responder = _ => ("won", null, true);
+        var job = Job();
+        const string vitoria2 = """{"home":2,"away":0,"periods":{"ft":{"home":2,"away":0}}}""";
+
+        Status("settled", FtZero); // jogo do escanteio termina (o placar nao decide a perna)
+        if (internaPrimeiro)
+        {
+            StatusDe(Id2, "settled", vitoria2);
+            Bilhete(id).Status.Should().Be(StatusBilhete.Aberto, "perna externa pendente");
+            await job.PassoAsync(default);
+        }
+        else
+        {
+            await job.PassoAsync(default);
+            Bilhete(id).Status.Should().Be(StatusBilhete.Aberto, "perna interna ainda em jogo");
+            StatusDe(Id2, "settled", vitoria2);
+        }
+
+        Bilhete(id).Status.Should().Be(StatusBilhete.Ganho);
+        Bilhete(id).ValorPago.Should().Be(Math.Round(100m * oddTotal, 2));
+
+        // Tudo de novo (evento repetido, varredura, grade): nada a mais.
+        StatusDe(Id2, "settled", vitoria2);
+        _liquidacao.Reconciliar(_relogio.Agora).Should().BeEmpty();
+        _liquidacao.AplicarResultadosExternos(new Dictionary<long, SettlementResult>
+            { [Bilhete(id).Selecoes.Single(s => s.SelectionId == Escanteio).Id] = SettlementResult.Won }, "teste", _relogio.Agora);
+        Premios().Should().Be(1);
+        _bancoCarteira.Db.Lancamentos.Count(l => l.IdempotencyKey == $"premio:{id}").Should().Be(1);
+        Saldo().Should().Be(400m + Math.Round(100m * oddTotal, 2));
+    }
+
+    [Fact]
+    public async Task Mista_com_perna_externa_anulada_paga_so_a_interna()
+    {
+        FutebolAoVivo(); SegundoJogoAoVivo();
+        var (id, _) = ApostarMultipla(100m, Escanteio, Resultado2);
+        var oddInterna = Bilhete(id).Selecoes.Single(s => s.SelectionId == Resultado2).Odd;
+        Status("settled", FtZero);
+        _grade.Responder = _ => ("void", "push", true);
+
+        await Job().PassoAsync(default);
+        Bilhete(id).Status.Should().Be(StatusBilhete.Aberto);
+        StatusDe(Id2, "settled", """{"home":1,"away":0,"periods":{"ft":{"home":1,"away":0}}}""");
+
+        Bilhete(id).Status.Should().Be(StatusBilhete.Ganho);
+        Bilhete(id).ValorPago.Should().Be(Math.Round(100m * oddInterna, 2), "perna anulada multiplica por 1");
+        Premios().Should().Be(1);
+    }
+
+    [Fact]
+    public async Task Mista_com_as_duas_pernas_anuladas_devolve_o_stake()
+    {
+        FutebolAoVivo(); SegundoJogoAoVivo();
+        var (id, _) = ApostarMultipla(100m, Escanteio, Resultado2);
+        Status("settled", FtZero);
+        _grade.Responder = _ => ("void", "event_cancelled", true);
+        await Job().PassoAsync(default);
+        StatusDe(Id2, "cancelled", """{"home":0,"away":0}""");
+
+        Bilhete(id).Status.Should().Be(StatusBilhete.Devolvido);
+        Saldo().Should().Be(500m);
+        _bancoCarteira.Db.Lancamentos.Count(l => l.IdempotencyKey == $"premio:{id}" && l.Tipo == LedgerType.ApostaDevolvida).Should().Be(1);
+    }
+
+    [Fact]
+    public void Multipla_padrao_com_duas_selecoes_do_mesmo_jogo_e_bloqueada_com_mensagem_clara()
+    {
+        FutebolAoVivo();
+        var sel = new[] { $"{Jogo}:1x2:casa", $"{Jogo}:escanteios_total_9.5:mais" };
+        var pernas = sel.Select(x =>
+        {
+            var p = _odds.ObterPrecoAtual(new SelectionId(x))!;
+            return new BetSelectionInput(new FixtureId(Jogo), new MarketId(x[..x.LastIndexOf(':')]), new SelectionId(x), p.Odd, p.Version);
+        }).ToList();
+
+        var r = _aceitacao.Apostar(new BetSlipInput(_cliente, BetType.Multipla, pernas, new Money(10m), "req-mesmo-jogo"));
+
+        r.Status.Should().Be(PlacementStatus.Recusada);
+        r.Motivo.Should().Be("múltipla aceita uma seleção por jogo: Arsenal x Chelsea tem 2 seleções no bilhete. "
+            + "Remova uma ou aposte em simples (combinar seleções do mesmo jogo será o Criar Aposta).");
+        Saldo().Should().Be(500m);
+    }
+
+    // ========== Persistencia do controle do grade (reinicio) ==========
+
+    [Fact]
+    public async Task Reinicio_nao_reenvia_antes_de_1_min_nem_perde_o_reenvio()
+    {
+        FutebolAoVivo();
+        var (id, _) = Apostar(20m, "escanteios_total_9.5:mais");
+        Status("settled", FtZero);
+        _grade.Responder = _ => ("pending", "awaiting_stats", false);
+
+        (await Job().PassoAsync(default)).Should().Be(1);
+        Bilhete(id).Selecoes.Single().GradeEnviadoEm.Should().Be(Agora, "gravado no banco");
+
+        // "Reinicio": job novo (sem memoria). 30 s depois: nao reenvia.
+        _relogio.Agora = Agora.AddSeconds(30);
+        (await Job().PassoAsync(default)).Should().Be(0);
+        // 61 s depois do envio: reenvia (nada perdido).
+        _relogio.Agora = Agora.AddSeconds(61);
+        (await Job().PassoAsync(default)).Should().Be(1);
+        _grade.Corpos.Should().HaveCount(2);
+    }
+
+    [Fact]
+    public async Task Reinicio_nao_gera_segundo_alerta_ao_gerente()
+    {
+        FutebolAoVivo();
+        var (id, _) = Apostar(20m, "escanteios_total_9.5:mais");
+        Status("settled", FtZero);
+        _grade.Responder = _ => ("ungradeable", "stats_unavailable", true);
+
+        await Job().PassoAsync(default);
+        Bilhete(id).Selecoes.Single().EncaminhadaAoGerenteEm.Should().NotBeNull();
+
+        _relogio.Agora = Agora.AddMinutes(5);
+        (await Job().PassoAsync(default)).Should().Be(0, "entregue ao gerente: nao volta ao grade");
+        _liquidacao.EncaminharAoGerente(Bilhete(id).Selecoes.Single().Id, "de novo", _relogio.Agora);
+        _auditoria.Eventos.Count(e => e.Acao == AcaoAuditoria.LiquidacaoPendenteManual).Should().Be(1);
+        _grade.Corpos.Should().HaveCount(1);
     }
 
     // ---------- mapeamento da cauda longa ----------

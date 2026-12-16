@@ -36,11 +36,26 @@ namespace DuplaChance.Orquestrador.Migrations
                     b.Property<DateTimeOffset?>("LiquidadoEm")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<decimal?>("MargemCombinada")
+                        .HasColumnType("numeric(9,6)");
+
                     b.Property<bool>("MesaDeRisco")
                         .HasColumnType("boolean");
 
+                    b.Property<double?>("ModeloLambdaCasa")
+                        .HasColumnType("double precision");
+
+                    b.Property<double?>("ModeloLambdaFora")
+                        .HasColumnType("double precision");
+
+                    b.Property<double?>("ModeloRho")
+                        .HasColumnType("double precision");
+
                     b.Property<string>("MotivoRisco")
                         .HasColumnType("text");
+
+                    b.Property<decimal?>("OddBaseCombinada")
+                        .HasColumnType("numeric(18,6)");
 
                     b.Property<decimal>("OddTotal")
                         .HasColumnType("numeric(18,6)");
@@ -86,6 +101,12 @@ namespace DuplaChance.Orquestrador.Migrations
 
                     b.Property<bool>("AguardandoManual")
                         .HasColumnType("boolean");
+
+                    b.Property<DateTimeOffset?>("EncaminhadaAoGerenteEm")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTimeOffset?>("GradeEnviadoEm")
+                        .HasColumnType("timestamp with time zone");
 
                     b.Property<Guid>("BilheteId")
                         .HasColumnType("uuid");

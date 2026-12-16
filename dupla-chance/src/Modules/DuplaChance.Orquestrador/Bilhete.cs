@@ -57,6 +57,27 @@ public sealed class Bilhete
     public decimal? ValorPago { get; private set; }
     public List<BilheteSelecao> Selecoes { get; private set; } = new();
 
+    // ----- Criar Aposta (same-game): o modelo que precificou o combo, para re-precificar se uma perna anular -----
+    public double? ModeloLambdaCasa { get; private set; }
+    public double? ModeloLambdaFora { get; private set; }
+    public double? ModeloRho { get; private set; }
+    /// <summary>Margem SGM aplicada no aceite (margem do 1x2 + pontos).</summary>
+    public decimal? MargemCombinada { get; private set; }
+    /// <summary>Odd do combo ANTES do fator global; OddTotal / OddBaseCombinada = o fator vigente no aceite.</summary>
+    public decimal? OddBaseCombinada { get; private set; }
+
+    public ParametrosModeloGols? ModeloCombinada => ModeloLambdaCasa is { } c && ModeloLambdaFora is { } f && ModeloRho is { } r
+        ? new ParametrosModeloGols(c, f, r) : null;
+
+    public void DefinirCriarAposta(ParametrosModeloGols modelo, decimal margem, decimal oddBase)
+    {
+        ModeloLambdaCasa = modelo.LambdaCasa;
+        ModeloLambdaFora = modelo.LambdaFora;
+        ModeloRho = modelo.Rho;
+        MargemCombinada = margem;
+        OddBaseCombinada = oddBase;
+    }
+
     /// <summary>
     /// Resultado da CASA (GGR) neste bilhete: stake - retorno creditado. A casa fica NEGATIVA quando o
     /// cliente ganha (aposta 100, recebe 124,50: -24,50), zero no void e +stake quando o cliente perde.
@@ -157,6 +178,26 @@ public sealed class BilheteSelecao
         AguardandoManual = true;
         PlacarCasa = placar.Casa;
         PlacarFora = placar.Fora;
+        return true;
+    }
+
+    /// <summary>
+    /// Liquidacao externa (cauda longa via /settlements/grade): ultima vez que a selecao foi enviada ao grade.
+    /// Persistido para o reenvio (no maximo 1x/min) sobreviver a reinicio.
+    /// </summary>
+    public DateTimeOffset? GradeEnviadoEm { get; private set; }
+
+    /// <summary>Quando o grade desistiu (ingradavel e final) e a selecao foi entregue ao gerente. Persistido: um alerta so.</summary>
+    public DateTimeOffset? EncaminhadaAoGerenteEm { get; private set; }
+
+    public void RegistrarEnvioGrade(DateTimeOffset agora) => GradeEnviadoEm = agora;
+
+    /// <summary>Marca a entrega ao gerente. True so na primeira vez (para alertar uma vez, mesmo apos reinicio).</summary>
+    public bool MarcarEncaminhadaAoGerente(DateTimeOffset agora)
+    {
+        if (EncaminhadaAoGerenteEm is not null || Resultado is not null)
+            return false;
+        EncaminhadaAoGerenteEm = agora;
         return true;
     }
 
@@ -280,4 +321,48 @@ public sealed class ResultadoJogo
     public DateTimeOffset RegistradoEm { get; private set; }
 
     public IReadOnlyList<string> ListaMercadosAnulados => MercadosAnulados?.Split('\n') ?? [];
+}
+
+/// <summary>
+/// Retorno do Criar Aposta (same-game): o combo e UMA unidade, liquidada pelo placar final.
+/// - qualquer perna perdida: Perdido, 0;
+/// - falta perna: Aberto;
+/// - todas ganhas: stake x odd do combo (travada no aceite);
+/// - todas anuladas: Devolvido, stake;
+/// - ganhas + anuladas (ex.: handicap/total inteiro empatado na linha): o combo e RE-PRECIFICADO nas pernas que
+///   ganharam, com o MESMO modelo e a mesma margem do aceite, e o mesmo fator global (OddTotal / OddBaseCombinada);
+///   nunca acima da odd original. Paga stake x odd re-precificada.
+/// Meio resultado (linha de quarto) nao existe aqui: o aceite recusa linha de quarto.
+/// </summary>
+public static class CalculoCriarAposta
+{
+    public static (StatusBilhete Status, decimal ValorPago, decimal? OddLiquidada) Calcular(Bilhete b)
+    {
+        var pernas = b.Selecoes;
+        if (pernas.Any(p => p.Resultado is SettlementResult.Lost or SettlementResult.HalfLost))
+            return (StatusBilhete.Perdido, 0m, null);
+        if (pernas.Any(p => p.Resultado is null or SettlementResult.Pending))
+            return (StatusBilhete.Aberto, 0m, null);
+        if (pernas.All(p => p.Resultado == SettlementResult.Void))
+            return (StatusBilhete.Devolvido, b.Valor, 1m);
+        if (pernas.All(p => p.Resultado == SettlementResult.Won))
+            return (StatusBilhete.Ganho, Math.Round(b.Valor * b.OddTotal, 2, MidpointRounding.AwayFromZero), b.OddTotal);
+
+        var odd = OddReprecificada(b, pernas.Where(p => p.Resultado is SettlementResult.Won or SettlementResult.HalfWon).ToList());
+        var valor = Math.Round(b.Valor * odd, 2, MidpointRounding.AwayFromZero);
+        return (valor >= b.Valor ? StatusBilhete.Ganho : StatusBilhete.Perdido, valor, odd);
+    }
+
+    /// <summary>Odd do combo so com as pernas restantes: mesmo modelo, mesma margem, mesmo fator; teto = odd original.</summary>
+    public static decimal OddReprecificada(Bilhete b, IReadOnlyList<BilheteSelecao> restantes)
+    {
+        if (b.ModeloCombinada is not { } modelo || b.MargemCombinada is not { } margem || b.OddBaseCombinada is not { } oddBase || oddBase <= 0)
+            throw new InvalidOperationException($"Bilhete {b.Id}: Criar Aposta sem os parametros do modelo.");
+        var pernas = restantes.Select(s => AvaliadorMercado.TipoEOpcao(s.FixtureId, s.MarketId, s.SelectionId)).ToList();
+        var p = ModeloGols.ProbabilidadeConjunta(ModeloGols.Matriz(modelo), pernas)
+            ?? throw new InvalidOperationException($"Bilhete {b.Id}: perna fora do modelo na re-precificacao.");
+        var baseRestante = ModeloGols.OddComMargem(p, margem);
+        var ofertada = Math.Round(baseRestante * (b.OddTotal / oddBase), 2, MidpointRounding.AwayFromZero);
+        return Math.Clamp(ofertada, 1m, b.OddTotal);
+    }
 }

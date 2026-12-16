@@ -21,6 +21,10 @@ public sealed class OrquestradorDbContext : DbContext
         e.Ignore(x => x.ResultadoCasa); // calculado (stake - retorno), nao e coluna
         e.Property(x => x.OddTotal).HasColumnType("numeric(18,6)");
         e.Property(x => x.ValorPago).HasColumnType("numeric(18,2)");
+        // Criar Aposta: parametros do modelo de gols (re-precificacao de perna anulada).
+        e.Ignore(x => x.ModeloCombinada);
+        e.Property(x => x.MargemCombinada).HasColumnType("numeric(9,6)");
+        e.Property(x => x.OddBaseCombinada).HasColumnType("numeric(18,6)");
         // A idempotencia vive aqui: a mesma requisicao do mesmo cliente nunca vira dois bilhetes.
         e.HasIndex(x => new { x.ClientId, x.RequestId }).IsUnique();
         e.HasIndex(x => x.Status);

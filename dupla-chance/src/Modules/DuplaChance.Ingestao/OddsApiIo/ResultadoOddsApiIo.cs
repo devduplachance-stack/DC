@@ -14,13 +14,20 @@ namespace DuplaChance.Ingestao.OddsApiIo;
 /// <item>basquete/futebol americano: o Vencedor e os totais incluem a prorrogacao -> placar de cabeca (home/away;
 /// nunca penaltis), senao ot, senao ft.</item>
 /// <item>tenis: SETS = periods.ft (set sports: sets vencidos), senao o placar de cabeca; GAMES = soma de p1..pN
-/// (games de cada set). Exige um vencedor nos sets e um pN por set jogado; partida incompleta (desistencia/W.O.:
-/// a doc diz que o grader a devolve "incomplete_score") fica para o gerente (rota de encerramento com Desistencia).</item>
+/// (games de cada set). Partida COMPLETA: alguem chegou aos sets necessarios (melhor de 3; Grand Slam melhor de 5),
+/// um pN por set e todo pN e set fechado -> Encerrado.
+/// Partida INCOMPLETA com status settled = desistencia/W.O. (a doc nao tem campo "retired": o sinal real e o
+/// settled com placar que nao fecha a partida) -> Desistencia, regra ja existente: games/sets/handicaps devolvidos,
+/// Vencedor para quem avanca. Quem avanca: so quando o proprio feed diz, isto e, o ft/placar de sets credita a
+/// partida a um jogador (chegou aos sets necessarios) mesmo com o ultimo set aberto. Sem isso, o Vencedor vai ao
+/// gerente (AguardandoManual). Sets da Desistencia = so os sets FECHADOS (0 sets fechados = tudo devolvido).
+/// Placar incoerente (set do meio aberto, sets que nao batem com os pN) -> null (gerente).</item>
 /// </list>
 /// </summary>
 public static class ResultadoOddsApiIo
 {
-    public static JogoEncerrado? Encerramento(FixtureId jogo, string esporte, string? status, OiPlacar? scores, DateTimeOffset em)
+    public static JogoEncerrado? Encerramento(FixtureId jogo, string esporte, string? status, OiPlacar? scores, DateTimeOffset em,
+        int melhorDe = 3)
     {
         var st = status?.Trim().ToLowerInvariant();
         if (st == "cancelled")
@@ -29,14 +36,7 @@ public static class ResultadoOddsApiIo
             return null;
 
         if (esporte == Esportes.Tenis)
-        {
-            var sets = scores.Periodo("ft") ?? (scores.Home is { } h && scores.Away is { } a ? (h, a) : null);
-            var porSet = scores.PeriodosNumerados();
-            if (sets is not { } s || s.Casa == s.Fora || porSet.Count != s.Casa + s.Fora)
-                return null;
-            return new JogoEncerrado(jogo, porSet.Sum(p => p.Casa), porSet.Sum(p => p.Fora), StatusEncerramento.Encerrado,
-                EncerradoEm: em, SetsCasa: s.Casa, SetsFora: s.Fora);
-        }
+            return Tenis(jogo, scores, em, melhorDe);
 
         (int Casa, int Fora)? placar;
         if (Esportes.SemEmpate(esporte))
@@ -47,6 +47,61 @@ public static class ResultadoOddsApiIo
                          ? (h, a) : null);
 
         return placar is { } p ? new JogoEncerrado(jogo, p.Casa, p.Fora, StatusEncerramento.Encerrado, EncerradoEm: em) : null;
+    }
+
+    /// <summary>Melhor de quantos sets: Grand Slam masculino = 5 (pelo sport_key do catalogo), o resto 3.</summary>
+    public static int MelhorDe(string? competicao)
+    {
+        var c = (competicao ?? "").ToLowerInvariant();
+        return c.Contains("australian_open") || c.Contains("french_open") || c.Contains("roland_garros")
+               || c.Contains("wimbledon") || c.Contains("us_open") ? 5 : 3;
+    }
+
+    /// <summary>Set fechado: 6+ games com 2 de vantagem, ou 7-6 (tie-break; tambem o super tie-break do set final).</summary>
+    public static bool SetFechado(int a, int b)
+    {
+        int max = Math.Max(a, b), min = Math.Min(a, b);
+        return (max >= 6 && max - min >= 2) || (max == 7 && min == 6);
+    }
+
+    private static JogoEncerrado? Tenis(FixtureId jogo, OiPlacar scores, DateTimeOffset em, int melhorDe)
+    {
+        var sets = scores.Periodo("ft") ?? (scores.Home is { } h && scores.Away is { } a ? (h, a) : null);
+        if (sets is not { } s) return null; // settled sem resultado (home/away null): gerente
+        var porSet = scores.PeriodosNumerados();
+        var precisa = melhorDe / 2 + 1;
+        int gamesCasa = porSet.Sum(p => p.Casa), gamesFora = porSet.Sum(p => p.Fora);
+
+        // Sets fechados, em ordem; so o ULTIMO pN pode estar aberto.
+        int fc = 0, ff = 0;
+        for (var i = 0; i < porSet.Count; i++)
+        {
+            var (c, f) = porSet[i];
+            if (SetFechado(c, f)) { if (c > f) fc++; else ff++; }
+            else if (i < porSet.Count - 1) return null; // set do meio aberto: placar incoerente
+        }
+        var ultimoAberto = porSet.Count > 0 && !SetFechado(porSet[^1].Casa, porSet[^1].Fora);
+
+        // Completa: vencedor nos sets, todo set fechado e batendo com os pN.
+        if (!ultimoAberto && Math.Max(s.Casa, s.Fora) == precisa && s.Casa != s.Fora && (fc, ff) == (s.Casa, s.Fora))
+            return new JogoEncerrado(jogo, gamesCasa, gamesFora, StatusEncerramento.Encerrado,
+                EncerradoEm: em, SetsCasa: s.Casa, SetsFora: s.Fora);
+
+        // Incompleta (desistencia/W.O.). Quem avanca: o placar de sets do feed credita a partida a alguem.
+        string? avanca = null;
+        if (Math.Max(s.Casa, s.Fora) >= precisa && s.Casa != s.Fora)
+        {
+            if (s.Casa < fc || s.Fora < ff) return null; // o feed da menos sets que os pN mostram: incoerente
+            avanca = s.Casa > s.Fora ? "casa" : "fora";
+        }
+        else if ((s.Casa, s.Fora) != (fc, ff))
+        {
+            return null; // sets que nao batem com os pN: gerente
+        }
+        if (Math.Max(fc, ff) >= precisa) return null; // pN mostram partida decidida mas nao bateu acima: incoerente
+
+        return new JogoEncerrado(jogo, gamesCasa, gamesFora, StatusEncerramento.Desistencia,
+            EncerradoEm: em, SetsCasa: fc, SetsFora: ff, VencedorDesistencia: avanca);
     }
 }
 

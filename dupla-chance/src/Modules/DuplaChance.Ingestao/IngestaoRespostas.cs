@@ -1,3 +1,5 @@
+using DuplaChance.Shared.Contracts;
+
 namespace DuplaChance.Ingestao;
 
 // Respostas HTTP do modulo de Ingestao (DTOs da API, nao contratos entre modulos).
@@ -59,3 +61,20 @@ public sealed record PrecosSelecaoResposta(
     decimal? Odd,
     string? Estado,
     long? Versao);
+
+/// <summary>Corpo do POST /api/ingestao/criar-aposta/cotar: ids das selecoes (todas do mesmo jogo).</summary>
+public sealed record CotarCriarApostaRequest(List<string>? Selecoes);
+
+public sealed record PernaCriarApostaResposta(string Selecao, string Mercado, string? NomeMercado, string? Rotulo, decimal OddReferencia);
+
+/// <summary>Odd combinada (com o fator global) ou o motivo da recusa (422).</summary>
+public sealed record CotacaoCriarApostaResposta(
+    string? Jogo, decimal? Odd, decimal? Probabilidade, decimal? ProdutoIngenuo, List<PernaCriarApostaResposta> Pernas, string? Motivo)
+{
+    public static CotacaoCriarApostaResposta De(ResultadoCriarAposta r) => r.Cotacao is not { } c
+        ? new(null, null, null, null, [], r.Motivo)
+        : new(c.Jogo.Value, c.Odd, c.Probabilidade,
+            Math.Round(c.Pernas.Aggregate(1m, (a, p) => a * p.OddReferencia), 2),
+            c.Pernas.Select(p => new PernaCriarApostaResposta(p.SelectionId.Value, p.MarketId.Value, p.NomeMercado, p.Rotulo, p.OddReferencia)).ToList(),
+            null);
+}

@@ -59,7 +59,7 @@ public sealed class OrquestradorModule : IModule
                 return TypedResults.Forbid(); // token de Cliente sem clientId: nao da para saber de quem e a aposta
 
             if (!Enum.TryParse<BetType>(req.Tipo, ignoreCase: true, out var tipo) || !Enum.IsDefined(tipo))
-                return TypedResults.BadRequest(new ErroOrquestrador("tipo de aposta inválido (use Simples ou Multipla)"));
+                return TypedResults.BadRequest(new ErroOrquestrador("tipo de aposta inválido (use Simples, Multipla ou CriarAposta)"));
             if (req.Selecoes is null || req.Selecoes.Count == 0)
                 return TypedResults.BadRequest(new ErroOrquestrador("informe ao menos uma seleção"));
 
@@ -70,7 +70,8 @@ public sealed class OrquestradorModule : IModule
                     new FixtureId(s.Evento), new MarketId(s.Mercado), new SelectionId(s.Selecao),
                     s.Odd, s.Versao)).ToList(),
                 new Money(req.Valor),
-                req.RequestId ?? "");
+                req.RequestId ?? "",
+                req.OddCombinada);
 
             var r = servico.Apostar(aposta);
 
@@ -206,6 +207,7 @@ public sealed record ApostaRequest(
     Guid ClienteId,
     string Tipo,
     decimal Valor,
-    List<ApostaSelecaoRequest>? Selecoes);
+    List<ApostaSelecaoRequest>? Selecoes,
+    decimal? OddCombinada = null); // Criar Aposta: a odd combinada que o cliente viu (a casa confere)
 
 public sealed record ApostaSelecaoRequest(string Evento, string Mercado, string Selecao, decimal Odd, long Versao = 0);

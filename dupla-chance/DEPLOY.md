@@ -94,6 +94,9 @@ O `ASPNETCORE_ENVIRONMENT=Production` já vem na imagem.
 | `Feed__OddsApiIo__Props` | `false` | Player Props (NBA/NFL) — mapeáveis, desligados por padrão |
 | `Precificacao__Margens__<Familia>` | ver appsettings | margem sobre a prob. justa por família (`Resultado3Vias` 6%, `TotalGols` 5%, `Escanteios` 9%...); o fator global do admin vem depois, na oferta |
 | `Precificacao__PenalidadeVarejo` | `0.02` | pontos a mais quando a âncora é de 1 casa só (varejo) |
+| `CriarAposta__PontosMargem` | `0.03` | Bet Builder same-game: margem do combo = overround do 1x2 + estes pontos |
+| `CriarAposta__OddMinima` | `1.10` | odd base mínima do combo (antes do fator global) |
+| `CriarAposta__MaxPernas` | `8` | máximo de pernas por combo |
 | `Feed__OddsApiIo__Referencia__Hierarquia__0..3` | `sharp`,`exchange`,`mediana`,`unica` | ordem da referência sem vig por mercado |
 | `Feed__OddsApiIo__Ligas__<slug>` | — | override: slug do odds-api.io → sport_key do catálogo (ex.: `Feed__OddsApiIo__Ligas__brazil-serie-a=soccer_brazil_campeonato`), se o log avisar competição sem par |
 

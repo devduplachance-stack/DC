@@ -14,7 +14,9 @@ namespace DuplaChance.Orquestrador;
 /// - won/lost/void/half_won/half_lost -> LiquidacaoService.AplicarResultadosExternos (premio:{bilhete}, auditoria);
 /// - pendente ou ingradavel NAO final (awaiting_stats, stats_unavailable antes de 7 dias...) -> pergunta de novo,
 ///   no maximo 1x por minuto por selecao (regra do provedor);
-/// - ingradavel FINAL -> gerente (alerta da liquidacao manual, com o motivo), uma vez por processo.
+/// - ingradavel FINAL -> gerente (alerta da liquidacao manual, com o motivo), uma vez so.
+/// Estado no BANCO (bilhete_selecao.GradeEnviadoEm / EncaminhadaAoGerenteEm): depois de reiniciar, o intervalo de
+/// reenvio continua valendo e a selecao entregue ao gerente nao gera 2o alerta nem volta ao grade.
 /// Sem porta registrada (fonte != oddsapiio ou LiquidacaoExterna=false), o job nao faz nada.
 /// </summary>
 public sealed class LiquidacaoExterna : BackgroundService
@@ -27,8 +29,6 @@ public sealed class LiquidacaoExterna : BackgroundService
     private readonly TimeProvider _relogio;
     private readonly ILogger<LiquidacaoExterna> _log;
     private readonly LiquidacaoOpcoes _opcoes;
-    private readonly Dictionary<long, DateTimeOffset> _ultimoEnvio = new();
-    private readonly HashSet<long> _comOGerente = new();
 
     public LiquidacaoExterna(
         IServiceScopeFactory escopos, TimeProvider relogio, ILogger<LiquidacaoExterna> log, IOptions<LiquidacaoOpcoes>? opcoes = null)
@@ -70,12 +70,12 @@ public sealed class LiquidacaoExterna : BackgroundService
             var liquidacao = sp.GetRequiredService<LiquidacaoService>();
             var agora = _relogio.GetUtcNow();
 
-            var retidas = db.Set<BilheteSelecao>().AsNoTracking()
-                .Where(s => s.AguardandoManual && s.Resultado == null)
+            // Filtro de data no cliente: o SQLite dos testes nao traduz comparacao de DateTimeOffset.
+            var retidas = db.Set<BilheteSelecao>()
+                .Where(s => s.AguardandoManual && s.Resultado == null && s.EncaminhadaAoGerenteEm == null)
                 .OrderBy(s => s.Id)
                 .AsEnumerable()
-                .Where(s => !_comOGerente.Contains(s.Id)
-                            && (!_ultimoEnvio.TryGetValue(s.Id, out var ultimo) || agora - ultimo >= ReenvioMinimo))
+                .Where(s => s.GradeEnviadoEm is not { } ultimo || agora - ultimo >= ReenvioMinimo)
                 .Select(s => (Selecao: s, Tipo: AvaliadorMercado.TipoEOpcao(s.FixtureId, s.MarketId, s.SelectionId)))
                 .Where(x => porta.Atende(x.Selecao.FixtureId, x.Tipo.Tipo))
                 .Take(LotePorPasso)
@@ -85,7 +85,9 @@ public sealed class LiquidacaoExterna : BackgroundService
             var pedido = retidas.Select(x => new SelecaoGradeExterna(
                 x.Selecao.Id.ToString(System.Globalization.CultureInfo.InvariantCulture), x.Selecao.FixtureId,
                 x.Tipo.Tipo, x.Tipo.Opcao, x.Selecao.NomeMercado)).ToList();
-            foreach (var x in retidas) _ultimoEnvio[x.Selecao.Id] = agora;
+            // Grava o envio ANTES de chamar: reinicio no meio nao reenvia antes de 1 min.
+            foreach (var x in retidas) x.Selecao.RegistrarEnvioGrade(agora);
+            db.SaveChanges();
 
             var grades = await porta.GradarAsync(pedido, ct);
 
@@ -96,12 +98,9 @@ public sealed class LiquidacaoExterna : BackgroundService
                 if (g.Resultado is { } r && r != SettlementResult.Pending)
                 {
                     vereditos[id] = r;
-                    _ultimoEnvio.Remove(id);
                 }
                 else if (g.Ingradavel && g.Final)
                 {
-                    _comOGerente.Add(id);
-                    _ultimoEnvio.Remove(id);
                     liquidacao.EncaminharAoGerente(id, $"liquidação externa sem veredito ({g.Motivo ?? "ungradeable"}): aguardando liquidação manual", agora);
                 }
                 else

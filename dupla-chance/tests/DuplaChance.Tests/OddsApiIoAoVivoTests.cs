@@ -321,7 +321,8 @@ public sealed class OddsApiIoAoVivoTests
         Param(q, "apiKey").Should().Be(Chave);
         Param(q, "channels").Should().Be("odds,scores,status");
         Param(q, "markets").Should().Be("ML,Double Chance,Both Teams To Score,Totals,Spread,Corners Totals,Corners Spread,Bookings Totals,Bookings Spread");
-        Param(q, "leagues").Should().Be("england-premier-league");
+        Param(q, "sport").Should().Be("football,basketball,american-football", "por esporte: todas as ligas ao vivo");
+        Param(q, "leagues").Should().BeNull("sem filtro de ligas (e sem o teto de 20)");
         Param(q, "status").Should().Be("live");
         Param(q, "includeOrderBook").Should().Be("true");
         Param(q, "replayComplete").Should().Be("true");
@@ -373,13 +374,40 @@ public sealed class OddsApiIoAoVivoTests
     }
 
     [Fact]
-    public async Task Sem_liga_do_catalogo_com_eventos_nao_conecta()
+    public async Task Sem_esporte_ativo_nao_conecta()
     {
         var c = new Cena(semear: false);
+        c.Opcoes.Mercados["tennis"] = "ML"; // so tenis, com Feed:Tenis desligado
         var ws = new WsFalso();
-        var fim = await Servico(c, new RestFalso { EventosEpl = 0 }, () => ws).ConectarUmaVezAsync(CancellationToken.None);
-        fim.SemLigas.Should().BeTrue();
+        var fim = await Servico(c, new RestFalso(), () => ws).ConectarUmaVezAsync(CancellationToken.None);
+        fim.SemEsportes.Should().BeTrue();
         ws.Uri.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task Liga_fora_do_catalogo_chega_pelo_filtro_de_esporte_e_e_ignorada_sem_custo()
+    {
+        var c = new Cena(semear: false);
+        var rest = new RestFalso();
+        // 999: jogo ao vivo da J-League (fora do catalogo): a varredura o marca como ignorado.
+        var odds999 = Odds("created", "Bet365", 5, "2.10", "3.10", "3.40").Replace($"\"id\": \"{Id}\"", "\"id\": \"999\"");
+        var ws = new WsFalso(Welcome, odds999, Odds("created", "Bet365", 6, "1.85", "3.25", "4.20"),
+            """{"type":"status","id":"999","timestamp":1,"status":"settled","scores":{"home":1,"away":0}}""");
+
+        await Servico(c, rest, () => ws).ConectarUmaVezAsync(CancellationToken.None);
+
+        c.Book.Listar().Select(j => j.Jogo.Id.Value).Should().Equal("oi-63017989");
+        rest.Pedidos.Should().NotContain(p => p.Rota == "/v3/events/999", "ja sabido como ignorado pela varredura");
+        c.Proc.LastSeq.Should().Be(6);
+    }
+
+    [Fact]
+    public void Mais_de_20_ligas_nao_limitam_o_ao_vivo()
+    {
+        var c = new Cena(semear: false);
+        var q = Servico(c, new RestFalso(), () => new WsFalso()).Query(null)!;
+        q.Should().NotContain("leagues=");
+        Param(q, "sport")!.Split(',').Should().HaveCountLessThanOrEqualTo(10);
     }
 
     // ---------- registro ----------
@@ -477,7 +505,9 @@ public sealed class OddsApiIoAoVivoTests
                     [{"id":{{{{Id}}}},"home":"Arsenal","away":"Chelsea","date":"2026-12-15T19:45:00Z","status":"live",
                       "sport":{"slug":"football"},"league":{"slug":"england-premier-league"},
                       "scores":{"home":1,"away":0,"periods":{"p1":{"home":1,"away":0}}},
-                      "clock":{"minute":50,"playedSeconds":2990,"period":2,"running":true}}]
+                      "clock":{"minute":50,"playedSeconds":2990,"period":2,"running":true}},
+                     {"id":999,"home":"Kashima","away":"Urawa","date":"2026-12-15T19:45:00Z","status":"live",
+                      "sport":{"slug":"football"},"league":{"slug":"japan-j1-league"},"scores":{"home":0,"away":0}}]
                     """,
                 "/v3/odds/multi" => $$$$"""
                     [{"id":{{{{Id}}}},"home":"Arsenal","away":"Chelsea","date":"2026-12-15T19:45:00Z","status":"live",

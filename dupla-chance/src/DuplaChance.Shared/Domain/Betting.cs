@@ -17,7 +17,8 @@ public sealed record BetSlipInput(
     BetType Tipo,
     IReadOnlyList<BetSelectionInput> Selecoes,
     Money Valor,
-    string RequestId);
+    string RequestId,
+    decimal? OddCombinadaVista = null); // aditivo: Criar Aposta (odd combinada que o cliente viu)
 
 public enum PlacementStatus { Aceita, Recusada, EnviadaParaDescarrego }
 
