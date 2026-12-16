@@ -13,25 +13,22 @@ public sealed class VitrineOpcoes
     /// </summary>
     public string[]? LigasPrincipais { get; set; }
 
-    /// <summary>Boost da turbinada sobre a odd original do combo. &lt;= 1 desliga as turbinadas.</summary>
+    /// <summary>
+    /// Boost da turbinada sobre o preco do Criar aposta das MESMAS pernas (a referencia riscada). &lt;= 1 desliga as
+    /// turbinadas.
+    /// </summary>
     public decimal FatorOddTurbinada { get; set; } = 1.15m;
 
     /// <summary>
-    /// Hold alvo ANTES do boost: odd original = (1 - hold) / P(conjunta do modelo). 0,30 = a casa fica com 30% do
-    /// valor esperado.
+    /// Teto de generosidade da turbinada: odd ofertada &lt;= odd justa correlata (1/P) x (1 + teto). 0,05 = no pior caso
+    /// a casa fica ~5% negativa nessas poucas ofertas (loss-leader).
     /// </summary>
-    public decimal HoldAlvoTurbinada { get; set; } = 0.30m;
-
-    /// <summary>Piso do hold DEPOIS do boost: a odd turbinada nunca passa de (1 - piso) / P. A casa sempre mantem margem.</summary>
-    public decimal HoldMinimoTurbinada { get; set; } = 0.15m;
-
-    /// <summary>Hold alvo da aposta sugerida da pagina do jogo (sem boost): odd = (1 - hold) / P.</summary>
-    public decimal HoldAlvoSugerida { get; set; } = 0.20m;
+    public decimal TetoGenerosidadeTurbinada { get; set; } = 0.05m;
 
     /// <summary>Quantas turbinadas (uma por jogo, os jogos de destaque da whitelist).</summary>
     public int MaxTurbinadas { get; set; } = 4;
 
-    /// <summary>Faixa da odd ORIGINAL do combo (atraente, sem virar loteria).</summary>
+    /// <summary>Faixa do preco do Criar aposta do combo (long-shot atraente, sem virar loteria).</summary>
     public decimal OddMinimaCombo { get; set; } = 2.50m;
     public decimal OddMaximaCombo { get; set; } = 15m;
 

@@ -298,7 +298,7 @@ public sealed class IngestaoModule : IModule
             .AllowAnonymous()
             .WithTags("Vitrine");
 
-        // Aposta sugerida do jogo (publico): combo same-game do modelo, sem boost, hold alvo Vitrine:HoldAlvoSugerida.
+        // Aposta sugerida do jogo (publico): combo same-game long-shot do modelo, no preco normal do Criar aposta (sem boost).
         // 204 = sem sugestao (fora do futebol pre-jogo, sem modelo ou sem combo na faixa).
         endpoints.MapGet("/api/vitrine/jogos/{jogo}/sugerida", Results<Ok<OfertaTurbinadaResposta>, NoContent> (string jogo, ISugestaoJogoPort sugestoes, PriceBook book) =>
                 sugestoes.Sugerida(new FixtureId(jogo)) is { } o ? TypedResults.Ok(RespostaOferta(o, book)) : TypedResults.NoContent())

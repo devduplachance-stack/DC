@@ -19,27 +19,37 @@ public sealed record TetosTurbinada(decimal OddMaximaPorSelecao, decimal TetoOdd
 }
 
 /// <summary>
-/// Ofertas same-game A FAVOR DA CASA, por regra DETERMINISTICA sobre o book e o modelo de gols (futebol, pre-jogo):
+/// Ofertas same-game por regra DETERMINISTICA sobre o book e o modelo de gols (futebol, pre-jogo):
 /// <list type="bullet">
-/// <item><b>Odds Turbinadas</b> (vitrine): um combo por jogo de destaque das ligas principais (ordem da whitelist, depois
-/// inicio, depois id), ate Vitrine:MaxTurbinadas.</item>
-/// <item><b>Aposta sugerida</b> (pagina do jogo): o mesmo tipo de combo, de qualquer jogo de futebol pre-jogo, sem boost.</item>
+/// <item><b>Odds Turbinadas</b> (vitrine, loss-leader): um combo por jogo de destaque das ligas principais (ordem da
+/// whitelist, depois inicio, depois id), ate Vitrine:MaxTurbinadas.</item>
+/// <item><b>Aposta sugerida</b> (pagina do jogo): o mesmo tipo de combo, de qualquer jogo de futebol pre-jogo, no preco
+/// NORMAL do Criar aposta (sem boost): a casa ganha pela selecao + a margem de sempre.</item>
 /// </list>
-/// Pernas candidatas (abertas no book): favorito no 1x2, handicap -1.5 do favorito, mais de 1.5/2.5/3.5 gols, ambas
-/// marcam (sim), favorito marca 2+ (total do time 1.5). No maximo uma por familia (resultado, gols, ambas, gols do
-/// favorito), 2..4 pernas, sem perna redundante (implicada pelas outras). P = probabilidade CONJUNTA do modelo calibrado
-/// no jogo (correlacao pelo placar, nunca produto de odds).
-/// <para>Odd original = (1 - HoldAlvo) / P (turbinada: Vitrine:HoldAlvoTurbinada; sugerida: Vitrine:HoldAlvoSugerida), na
-/// faixa [OddMinimaCombo, OddMaximaCombo]. Escolhido: o combo de MENOR P (maior odd) na faixa; empate pela ordem fixa.
-/// Turbinada = original x Vitrine:FatorOddTurbinada, limitada para o hold pos-boost ficar &gt;= Vitrine:HoldMinimoTurbinada
-/// e pelo teto da odd combinada (Risco:TetoOddCombinada). Odds arredondadas para BAIXO. Sem o fator global do admin:
-/// o hold vale sobre a odd final.</para>
+/// <para><b>Arquetipos</b> (variedade): favorito + over; handicap -1.5 do favorito + ambas marcam; favorito marca 2+ + over
+/// (cada um com uma perna opcional). Cada jogo comeca por um arquetipo fixo (hash do id do jogo); na vitrine, prefere um
+/// arquetipo ainda nao usado pelas ofertas anteriores. Dentro do arquetipo: a variante de MENOR P conjunta (long-shot)
+/// cujo preco do Criar aposta esta em [OddMinimaCombo, OddMaximaCombo]. Pernas redundantes (implicadas) ficam de fora.</para>
+/// <para><b>Preco</b>: "original" = a cotacao do Criar aposta das MESMAS pernas (CriarApostaService.Cotar: overround do
+/// 1x2 + PontosMargem, com o fator global) - a referencia verdadeira, riscada. Turbinada = original x FatorOddTurbinada,
+/// limitada por (1/P) x (1 + TetoGenerosidadeTurbinada) e pelo teto da odd combinada (Risco:TetoOddCombinada); sempre
+/// ESTRITAMENTE acima do original (senao nao e boost: a variante nao sai). Odds arredondadas para BAIXO.</para>
 /// Id = hash do tipo + pernas + versoes dos precos + odds: preco mexeu, a oferta e outra (o aceite recusa "odd mudou").
 /// </summary>
 public sealed class MontadorTurbinadas : ITurbinadasPort, ISugestaoJogoPort
 {
     private const string PrefixoTurbinada = "tb-";
     private const string PrefixoSugerida = "sg-";
+
+    /// <summary>Arquetipos: pernas obrigatorias (cada slot = alternativas) e opcionais.</summary>
+    private sealed record Arquetipo(string Nome, string[][] Obrigatorias, string[][] Opcionais);
+
+    private static readonly Arquetipo[] Arquetipos =
+    [
+        new("favorito + over", [["fav"], ["o25", "o35"]], [["btts"]]),
+        new("handicap + ambas marcam", [["hcp"], ["btts"]], [["o35"]]),
+        new("favorito marca 2+ + over", [["favGols"], ["o25", "o35"]], [["fav"]]),
+    ];
 
     private readonly PriceBook _book;
     private readonly PriceBookOddsPort _odds;
@@ -67,119 +77,160 @@ public sealed class MontadorTurbinadas : ITurbinadasPort, ISugestaoJogoPort
     {
         if (_opcoes.FatorOddTurbinada <= 1m) return [];
         var agora = _relogio.GetUtcNow();
-        return _book.Listar()
+        var jogos = _book.Listar()
             .Where(j => PreJogoFutebol(j, agora))
             .Select(j => (Jogo: j, Posicao: _opcoes.Posicao(Esportes.SportKey(j.Jogo))))
             .Where(x => x.Posicao is not null)
             .OrderBy(x => x.Posicao).ThenBy(x => x.Jogo.Jogo.Inicio).ThenBy(x => x.Jogo.Jogo.Id.Value, StringComparer.Ordinal)
-            .Select(x => Oferta(x.Jogo, turbinada: true))
-            .Where(o => o is not null)
-            .Cast<OfertaTurbinada>()
-            .Take(Math.Max(0, _opcoes.MaxTurbinadas))
-            .ToList();
+            .Select(x => x.Jogo);
+
+        var ofertas = new List<OfertaTurbinada>();
+        var usados = new HashSet<string>();
+        foreach (var jogo in jogos)
+        {
+            if (ofertas.Count >= _opcoes.MaxTurbinadas) break;
+            if (Oferta(jogo, turbinada: true, usados) is not { } o) continue;
+            ofertas.Add(o.Oferta);
+            usados.Add(o.Arquetipo);
+        }
+        return ofertas;
     }
 
     public OfertaTurbinada? Sugerida(FixtureId jogo)
-        => _book.ObterJogo(jogo) is { } j && PreJogoFutebol(j, _relogio.GetUtcNow()) ? Oferta(j, turbinada: false) : null;
+        => _book.ObterJogo(jogo) is { } j && PreJogoFutebol(j, _relogio.GetUtcNow()) ? Oferta(j, turbinada: false, null)?.Oferta : null;
 
-    /// <summary>Turbinada ou sugerida vigente pelo id (com os precos de agora); null = nao vale mais.</summary>
+    /// <summary>
+    /// Turbinada vigente pelo id (com os precos de agora); null = nao vale mais. A sugerida nao passa por aqui: ela e um
+    /// Criar aposta comum (mesmo preco), cotado de novo no aceite.
+    /// </summary>
     public OfertaTurbinada? Vigente(string id)
-    {
-        if (id.StartsWith(PrefixoTurbinada, StringComparison.Ordinal))
-            return Vigentes().FirstOrDefault(o => o.Id == id);
-        if (!id.StartsWith(PrefixoSugerida, StringComparison.Ordinal)) return null;
-        var agora = _relogio.GetUtcNow();
-        return _book.Listar().Where(j => PreJogoFutebol(j, agora))
-            .Select(j => Oferta(j, turbinada: false)).FirstOrDefault(o => o?.Id == id);
-    }
+        => id.StartsWith(PrefixoTurbinada, StringComparison.Ordinal) ? Vigentes().FirstOrDefault(o => o.Id == id) : null;
 
     private static bool PreJogoFutebol(JogoNoBook j, DateTimeOffset agora)
         => j.Jogo.Status == FixtureStatus.Scheduled && j.Jogo.Inicio > agora && Esportes.DoJogo(j.Jogo) == Esportes.Futebol;
 
-    private sealed record Candidata(int Familia, MarketId Mercado, SelectionId Selecao, string Tipo, string Opcao, decimal Odd,
+    private sealed record Candidata(string Chave, MarketId Mercado, SelectionId Selecao, string Tipo, string Opcao, decimal Odd,
         long Versao, string Rotulo);
 
-    private OfertaTurbinada? Oferta(JogoNoBook jogo, bool turbinada)
+    private (OfertaTurbinada Oferta, string Arquetipo)? Oferta(JogoNoBook jogo, bool turbinada, IReadOnlySet<string>? usados)
     {
-        var holdAlvo = turbinada ? _opcoes.HoldAlvoTurbinada : _opcoes.HoldAlvoSugerida;
-        if (holdAlvo is <= 0m or >= 1m) return null;
         if (_criarAposta.Calibracao(jogo) is not { } cal) return null;
         var matriz = ModeloGols.Matriz(cal.Modelo);
+        var candidatas = Candidatas(jogo).ToDictionary(c => c.Chave);
 
-        (IReadOnlyList<Candidata> Pernas, double P, decimal Odd)? melhor = null;
-        foreach (var combo in Combos(Candidatas(jogo)))
+        // Ordem fixa por jogo (hash do id); na vitrine, os arquetipos ainda nao usados primeiro.
+        var inicio = (int)(Fnv(jogo.Jogo.Id.Value) % (uint)Arquetipos.Length);
+        var ordem = Enumerable.Range(0, Arquetipos.Length).Select(k => Arquetipos[(inicio + k) % Arquetipos.Length])
+            .OrderBy(a => usados?.Contains(a.Nome) == true ? 1 : 0)
+            .ToList();
+
+        foreach (var arq in ordem)
         {
-            if (Prob(matriz, combo) is not { } p || p <= 1e-6) continue;
-            // Perna redundante (as outras ja a implicam): nao acrescenta nada ao combo.
-            if (combo.Any(c => Prob(matriz, combo.Where(x => x != c).ToList()) is { } sem && sem - p < 0.005)) continue;
-            var odd = Piso2((1m - holdAlvo) / (decimal)p);
-            if (odd < _opcoes.OddMinimaCombo || odd > _opcoes.OddMaximaCombo || odd > _tetos.TetoOddCombinada) continue;
-            if (melhor is null || p < melhor.Value.P - 1e-12) melhor = (combo, p, odd);
+            var variantes = Variantes(arq, candidatas)
+                .Select(v => (Pernas: v, P: Prob(matriz, v)))
+                .Where(v => v.P is > 1e-6 && !Redundante(matriz, v.Pernas, v.P!.Value))
+                .OrderBy(v => v.P!.Value)
+                .ThenBy(v => string.Join("|", v.Pernas.Select(c => c.Selecao.Value)), StringComparer.Ordinal);
+            foreach (var (pernas, p) in variantes)
+            {
+                if (Precificar(jogo, cal.Modelo, pernas, p!.Value, turbinada, arq.Nome) is { } oferta)
+                    return (oferta, arq.Nome);
+            }
         }
-        if (melhor is not { } m) return null;
+        return null;
+    }
 
-        var prob = (decimal)m.P;
-        var original = m.Odd;
+    private OfertaTurbinada? Precificar(JogoNoBook jogo, ParametrosModeloGols modelo, IReadOnlyList<Candidata> pernas, double p,
+        bool turbinada, string arquetipo)
+    {
+        // Referencia verdadeira: o preco que o Criar aposta cobra pelas MESMAS pernas (margem normal + fator global).
+        if (_criarAposta.Cotar(pernas.Select(c => c.Selecao).ToList()).Cotacao is not { } diy) return null;
+        var original = diy.Odd;
+        if (original < _opcoes.OddMinimaCombo || original > _opcoes.OddMaximaCombo || original > _tetos.TetoOddCombinada) return null;
+
+        var prob = (decimal)p;
         var final = original;
         var fator = 1m;
         if (turbinada)
         {
             fator = _opcoes.FatorOddTurbinada;
-            var limiteHold = Piso2((1m - _opcoes.HoldMinimoTurbinada) / prob);
-            final = Math.Min(Math.Min(Piso2(original * fator), limiteHold), _tetos.TetoOddCombinada);
-            if (final <= original) return null; // sem espaco para turbinar mantendo o hold minimo
+            var tetoGenerosidade = Piso2(1m / prob * (1m + Math.Max(0m, _opcoes.TetoGenerosidadeTurbinada)));
+            final = Math.Min(Math.Min(Piso2(original * fator), tetoGenerosidade), _tetos.TetoOddCombinada);
+            if (final <= original) return null; // sem espaco para um boost real
         }
         var hold = Math.Round(1m - prob * final, 4);
         var margem = Math.Round(1m / (prob * final) - 1m, 6);
 
-        var pernas = m.Pernas.Select(c => new PernaTurbinada(jogo.Jogo.Id, c.Mercado, c.Selecao, c.Odd, c.Versao, c.Odd)).ToList();
+        var pernasOferta = pernas.Select(c => new PernaTurbinada(jogo.Jogo.Id, c.Mercado, c.Selecao, c.Odd, c.Versao, c.Odd)).ToList();
         var tipo = turbinada ? "turbinada" : "sugerida";
-        var chave = string.Join("|", pernas.Select(p => string.Create(CultureInfo.InvariantCulture, $"{p.Selecao.Value}@{p.Versao}:{p.OddOriginal}")))
+        var chave = string.Join("|", pernasOferta.Select(x => string.Create(CultureInfo.InvariantCulture, $"{x.Selecao.Value}@{x.Versao}:{x.OddOriginal}")))
             + string.Create(CultureInfo.InvariantCulture, $"|{tipo}|{original}>{final}");
         var id = (turbinada ? PrefixoTurbinada : PrefixoSugerida)
             + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(chave)))[..16].ToLowerInvariant();
 
         return new OfertaTurbinada(id, $"{jogo.Jogo.Mandante} x {jogo.Jogo.Visitante}",
-            string.Join(" + ", m.Pernas.Select(c => c.Rotulo)), pernas, original, final, fator,
-            Piso2(_tetos.TetoRetornoPorBilhete / final), cal.Modelo, Math.Round(prob, 6), margem, hold);
+            string.Join(" + ", pernas.Select(c => c.Rotulo)), pernasOferta, original, final, fator,
+            Piso2(_tetos.TetoRetornoPorBilhete / final), modelo, Math.Round(prob, 6), margem, hold);
     }
 
-    // Familias: 0 resultado (favorito / handicap do favorito), 1 gols do jogo, 2 ambas marcam, 3 gols do favorito.
+    /// <summary>Variantes do arquetipo: uma alternativa por slot obrigatorio, com ou sem cada opcional (2..4 pernas).</summary>
+    private static IEnumerable<IReadOnlyList<Candidata>> Variantes(Arquetipo a, IReadOnlyDictionary<string, Candidata> c)
+    {
+        IEnumerable<List<Candidata>> Rec(int i)
+        {
+            var slots = a.Obrigatorias.Length + a.Opcionais.Length;
+            if (i == slots) { yield return []; yield break; }
+            var opcional = i >= a.Obrigatorias.Length;
+            var alternativas = (opcional ? a.Opcionais[i - a.Obrigatorias.Length] : a.Obrigatorias[i])
+                .Where(c.ContainsKey).Select(k => c[k]).ToList();
+            foreach (var resto in Rec(i + 1))
+            {
+                if (opcional) yield return resto;
+                foreach (var alt in alternativas) yield return [alt, .. resto];
+            }
+        }
+        return Rec(0).Where(v => v.Count is >= 2 and <= 4); // slot obrigatorio sem alternativa: nenhuma variante
+    }
+
+    // Perna implicada pelas outras: nao acrescenta nada ao combo.
+    private static bool Redundante(double[,] m, IReadOnlyList<Candidata> pernas, double p)
+        => pernas.Any(c => Prob(m, pernas.Where(x => x != c).ToList()) is { } sem && sem - p < 0.005);
+
     private List<Candidata> Candidatas(JogoNoBook jogo)
     {
         var r = new List<Candidata>();
         if (Mercado(jogo, "1x2") is not { } m1x2) return r;
-        var abertas1x2 = Abertas(m1x2).ToList();
+        var abertas1x2 = Abertas(m1x2, "").ToList();
         var casa = abertas1x2.FirstOrDefault(c => c.Opcao == "casa");
         var fora = abertas1x2.FirstOrDefault(c => c.Opcao == "fora");
         if (casa is null || fora is null) return r;
         var favCasa = casa.Odd <= fora.Odd;
         var fav = favCasa ? casa : fora;
-        r.Add(fav with { Familia = 0, Rotulo = $"{fav.Rotulo} vence" });
+        r.Add(fav with { Chave = "fav", Rotulo = $"{fav.Rotulo} vence" });
 
         // Handicap -1.5 do favorito (linha do mandante: -1.5 casa; +1.5 fora).
         var linhaHcp = favCasa ? -1.5m : 1.5m;
         if (jogo.Mercados.FirstOrDefault(x => x.Mercado.Tipo.StartsWith("handicap_", StringComparison.Ordinal)
                 && Linha(x.Mercado.Tipo["handicap_".Length..]) == linhaHcp) is { } hcp
-            && Abertas(hcp).FirstOrDefault(c => c.Opcao == (favCasa ? "casa" : "fora")) is { } h)
-            r.Add(h with { Familia = 0, Rotulo = $"{fav.Rotulo} vence por 2+" });
+            && Abertas(hcp, "hcp").FirstOrDefault(c => c.Opcao == (favCasa ? "casa" : "fora")) is { } h)
+            r.Add(h with { Rotulo = $"{fav.Rotulo} vence por 2+" });
 
-        foreach (var l in new[] { "1.5", "2.5", "3.5" })
-            if (Mercado(jogo, $"total_gols_{l}") is { } t && Abertas(t).FirstOrDefault(c => c.Opcao == "mais") is { } g)
-                r.Add(g with { Familia = 1, Rotulo = $"Mais de {l} gols" });
+        foreach (var (l, k) in new[] { ("2.5", "o25"), ("3.5", "o35") })
+            if (Mercado(jogo, $"total_gols_{l}") is { } t && Abertas(t, k).FirstOrDefault(c => c.Opcao == "mais") is { } g)
+                r.Add(g with { Rotulo = $"Mais de {l} gols" });
 
-        if (Mercado(jogo, "ambas_marcam") is { } am && Abertas(am).FirstOrDefault(c => c.Opcao == "sim") is { } btts)
-            r.Add(btts with { Familia = 2, Rotulo = "Ambas marcam" });
+        if (Mercado(jogo, "ambas_marcam") is { } am && Abertas(am, "btts").FirstOrDefault(c => c.Opcao == "sim") is { } btts)
+            r.Add(btts with { Rotulo = "Ambas marcam" });
 
-        if (Mercado(jogo, $"total_{(favCasa ? "casa" : "fora")}_1.5") is { } tt && Abertas(tt).FirstOrDefault(c => c.Opcao == "mais") is { } fg)
-            r.Add(fg with { Familia = 3, Rotulo = $"{fav.Rotulo} marca 2+" });
+        if (Mercado(jogo, $"total_{(favCasa ? "casa" : "fora")}_1.5") is { } tt && Abertas(tt, "favGols").FirstOrDefault(c => c.Opcao == "mais") is { } fg)
+            r.Add(fg with { Rotulo = $"{fav.Rotulo} marca 2+" });
         return r;
     }
 
     private static MercadoNoBook? Mercado(JogoNoBook j, string tipo) => j.Mercados.FirstOrDefault(m => m.Mercado.Tipo == tipo);
 
     // Selecoes abertas do mercado, no preco OFERTADO (o que o cliente ve na lista), com a versao do preco.
-    private IEnumerable<Candidata> Abertas(MercadoNoBook m)
+    private IEnumerable<Candidata> Abertas(MercadoNoBook m, string chave)
     {
         if (!m.Aberto) yield break;
         foreach (var s in m.Selecoes)
@@ -188,28 +239,20 @@ public sealed class MontadorTurbinadas : ITurbinadasPort, ISugestaoJogoPort
             var id = s.Selecao.Id.Value;
             var opcao = id.StartsWith(m.Mercado.Id.Value + ":", StringComparison.Ordinal) ? id[(m.Mercado.Id.Value.Length + 1)..] : id;
             if (!ModeloGols.CobertaConjunta(m.Mercado.Tipo, opcao)) continue;
-            yield return new Candidata(-1, m.Mercado.Id, s.Selecao.Id, m.Mercado.Tipo, opcao, p.Odd, p.Version, s.Selecao.Rotulo);
+            yield return new Candidata(chave, m.Mercado.Id, s.Selecao.Id, m.Mercado.Tipo, opcao, p.Odd, p.Version, s.Selecao.Rotulo);
         }
-    }
-
-    /// <summary>Combinacoes de 2..4 pernas, no maximo uma por familia, em ordem deterministica.</summary>
-    private static IEnumerable<IReadOnlyList<Candidata>> Combos(IReadOnlyList<Candidata> candidatas)
-    {
-        var porFamilia = candidatas.GroupBy(c => c.Familia).OrderBy(g => g.Key).Select(g => g.ToList()).ToList();
-        IEnumerable<List<Candidata>> Rec(int i)
-        {
-            if (i == porFamilia.Count) { yield return []; yield break; }
-            foreach (var resto in Rec(i + 1))
-            {
-                yield return resto;
-                foreach (var c in porFamilia[i]) yield return [c, .. resto];
-            }
-        }
-        return Rec(0).Where(c => c.Count is >= 2 and <= 4);
     }
 
     private static double? Prob(double[,] m, IReadOnlyList<Candidata> pernas)
         => ModeloGols.ProbabilidadeConjuntaMercados(m, pernas.Select(p => (p.Tipo, p.Opcao)).ToList());
+
+    /// <summary>FNV-1a 32 bits: o mesmo arquetipo inicial para o mesmo jogo em qualquer processo.</summary>
+    private static uint Fnv(string texto)
+    {
+        var h = 2166136261u;
+        foreach (var b in Encoding.UTF8.GetBytes(texto)) { h ^= b; h *= 16777619u; }
+        return h;
+    }
 
     private static decimal? Linha(string texto)
         => decimal.TryParse(texto, NumberStyles.AllowLeadingSign | NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out var l) ? l : null;

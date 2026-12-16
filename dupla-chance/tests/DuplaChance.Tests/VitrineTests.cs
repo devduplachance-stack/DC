@@ -87,6 +87,16 @@ public sealed class VitrineTests : IDisposable
             AvaliadorMercado.TipoEOpcao(p.Jogo.Value, p.Mercado.Value, p.Selecao.Value)).ToList())!.Value;
     }
 
+    /// <summary>O preco do Criar aposta (DIY) das mesmas pernas: a referencia riscada da turbinada.</summary>
+    private decimal PrecoCriarAposta(OfertaTurbinada o)
+        => _criarAposta.Cotar(o.Pernas.Select(p => p.Selecao).ToList()).Cotacao!.Odd;
+
+    /// <summary>Arquetipo pelas pernas: handicap + ambas; favorito marca 2+ (total do time) + over; favorito + over.</summary>
+    private static string Arquetipo(OfertaTurbinada o)
+        => o.Pernas.Any(p => p.Mercado.Value.Contains(":handicap_")) ? "handicap"
+            : o.Pernas.Any(p => p.Mercado.Value.Contains(":total_casa_") || p.Mercado.Value.Contains(":total_fora_")) ? "favGols"
+            : "fav+over";
+
     // ---------- ligas principais ----------
 
     [Fact]
@@ -142,39 +152,59 @@ public sealed class VitrineTests : IDisposable
     }
 
     [Fact]
-    public void Turbinada_precificada_pela_correlacao_do_modelo_com_hold_alvo_e_piso_pos_boost()
+    public void Turbinada_e_boost_real_acima_do_Criar_aposta_e_limitada_pela_generosidade()
     {
         Jogo("epl", "soccer_epl", 2);
         Jogo("ger", "soccer_germany_bundesliga", 3, 1.60m, 4.00m, 5.00m);
         Jogo("ita", "soccer_italy_serie_a", 4, 2.00m, 3.30m, 3.80m);
 
-        foreach (var o in Montador().Vigentes())
+        var ofertas = Montador().Vigentes();
+        ofertas.Should().HaveCount(3);
+        foreach (var o in ofertas)
         {
             var p = (decimal)ProbConjunta(o);
             ((double)o.Probabilidade!.Value).Should().BeApproximately((double)p, 1e-6, "P conjunta do modelo (correlacao pelo placar)");
             o.Pernas.Should().NotContain(x => x.Mercado.Value.Contains("escanteios"), "fora do modelo");
-            // Original: hold alvo 30% (arredondada para baixo).
-            o.OddOriginal.Should().BeLessThanOrEqualTo(0.70m / p).And.BeGreaterThan(0.70m / p - 0.011m);
-            // Turbinada: > a original (o preco correlato sem boost) e <= original x fator.
-            o.OddTurbinada.Should().BeGreaterThan(o.OddOriginal).And.BeLessThanOrEqualTo(o.OddOriginal * 1.15m);
-            o.Fator.Should().Be(1.15m);
-            // A casa mantem margem: hold pos-boost >= 15% (abaixo da odd justa 1/P).
-            (1m - p * o.OddTurbinada).Should().BeGreaterThanOrEqualTo(0.15m);
-            o.OddTurbinada.Should().BeLessThan(1m / p);
-            o.Hold.Should().BeGreaterThanOrEqualTo(0.15m);
+            // O "original" riscado e o preco do Criar aposta das MESMAS pernas (referencia verdadeira).
+            var diy = PrecoCriarAposta(o);
+            o.OddOriginal.Should().Be(diy);
             o.OddOriginal.Should().BeInRange(2.50m, 15m);
+            // Boost real: estritamente acima do DIY, no maximo DIY x fator e no maximo 1/P x 1,05.
+            o.OddTurbinada.Should().BeGreaterThan(diy).And.BeLessThanOrEqualTo(diy * 1.15m);
+            o.OddTurbinada.Should().BeLessThanOrEqualTo(1m / p * 1.05m);
+            o.Hold.Should().BeGreaterThanOrEqualTo(-0.05m, "no pior caso a casa fica ~5% negativa");
         }
     }
 
     [Fact]
-    public void O_boost_e_limitado_pelo_hold_minimo()
+    public void Arquetipos_variam_entre_os_jogos_e_sao_deterministicos_por_jogo()
     {
         Jogo("epl", "soccer_epl", 2);
-        var o = Montador(fator: 1.50m).Vigentes().Single();
+        Jogo("ger", "soccer_germany_bundesliga", 3, 1.60m, 4.00m, 5.00m);
+        Jogo("ita", "soccer_italy_serie_a", 4, 2.00m, 3.30m, 3.80m);
+
+        var ofertas = Montador().Vigentes();
+        ofertas.Select(Arquetipo).Distinct().Should().HaveCount(3, "a vitrine nao sai toda igual");
+        // Mesmo book, mesmas ofertas e mesmos arquetipos.
+        Montador().Vigentes().Select(o => o.Id).Should().Equal(ofertas.Select(o => o.Id));
+        // A sugerida de cada jogo tambem e deterministica.
+        Montador().Sugerida(new FixtureId("ger"))!.Id.Should().Be(Montador().Sugerida(new FixtureId("ger"))!.Id);
+    }
+
+    [Fact]
+    public void O_boost_e_limitado_pelo_teto_de_generosidade()
+    {
+        Jogo("epl", "soccer_epl", 2);
+        var o = Montador(fator: 2m).Vigentes().Single();
         var p = (decimal)ProbConjunta(o);
-        // 0,70 x 1,5 = 1,05 da justa: passaria; o piso segura em 0,85 / P.
-        o.OddTurbinada.Should().BeLessThanOrEqualTo(0.85m / p).And.BeGreaterThan(0.85m / p - 0.011m);
-        (1m - p * o.OddTurbinada).Should().BeGreaterThanOrEqualTo(0.15m);
+        // x2 passaria muito da justa: o teto segura em (1/P) x 1,05.
+        o.OddTurbinada.Should().BeLessThanOrEqualTo(1m / p * 1.05m).And.BeGreaterThan(1m / p * 1.05m - 0.011m);
+        o.OddTurbinada.Should().BeGreaterThan(o.OddOriginal);
+
+        // Teto de generosidade 0 (no maximo a justa): ainda acima do DIY, mas nunca acima de 1/P.
+        var zero = Montador(fator: 2m, o: new VitrineOpcoes { TetoGenerosidadeTurbinada = 0m }).Vigentes().Single();
+        zero.OddTurbinada.Should().BeLessThanOrEqualTo(1m / (decimal)ProbConjunta(zero));
+        zero.OddTurbinada.Should().BeGreaterThan(zero.OddOriginal);
     }
 
     [Fact]
@@ -191,7 +221,7 @@ public sealed class VitrineTests : IDisposable
     // ---------- aposta sugerida do jogo ----------
 
     [Fact]
-    public void Sugerida_sai_so_de_mercados_do_proprio_jogo_com_hold_alvo_e_sem_boost()
+    public void Sugerida_sai_so_de_mercados_do_proprio_jogo_no_preco_normal_do_Criar_aposta()
     {
         Jogo("cha", "soccer_efl_champ", 2, 1.50m, 4.00m, 6.00m); // qualquer liga
         Jogo("epl", "soccer_epl", 3);
@@ -202,11 +232,12 @@ public sealed class VitrineTests : IDisposable
         s.Id.Should().StartWith("sg-");
         s.Pernas.Should().OnlyContain(p => p.Jogo.Value == "cha" && p.Mercado.Value.StartsWith("cha:"));
         s.Pernas.Count.Should().BeInRange(2, 4);
+        // Margem normal: o preco do Criar aposta das mesmas pernas, sem boost e sem riscado.
         s.Fator.Should().Be(1m);
-        s.OddTurbinada.Should().Be(s.OddOriginal, "sem o boost da turbinada");
-        var p = (decimal)ProbConjunta(s);
-        (1m - p * s.OddTurbinada).Should().BeGreaterThanOrEqualTo(0.20m, "hold alvo da sugerida");
-        porta.Vigente(s.Id).Should().BeEquivalentTo(s);
+        s.OddTurbinada.Should().Be(PrecoCriarAposta(s));
+        s.OddOriginal.Should().Be(s.OddTurbinada);
+        s.Hold.Should().BeGreaterThan(0m, "a casa mantem a margem do Criar aposta");
+        porta.Vigente(s.Id).Should().BeNull("a sugerida e um Criar aposta comum: cotado de novo no aceite");
         porta.Sugerida(new FixtureId("nao-existe")).Should().BeNull();
     }
 
@@ -216,8 +247,8 @@ public sealed class VitrineTests : IDisposable
 
     private BetAcceptanceService Aceite(ITurbinadasPort? turbinadas) => new(
         _bancoBilhetes.NovoContexto(), new ContaConsulta(_bancoCarteira.NovoContexto()), _odds,
-        new RiskEvaluator(Options.Create(new ParametrosRisco { TetoRetornoPorBilhete = _tetoRetorno })), new WalletService(_bancoCarteira.NovoContexto()), _relogio,
-        criarAposta: _criarAposta, turbinadas: turbinadas);
+        new RiskEvaluator(Options.Create(new ParametrosRisco { TetoRetornoPorBilhete = _tetoRetorno })),
+        new WalletService(_bancoCarteira.NovoContexto()), _relogio, criarAposta: _criarAposta, turbinadas: turbinadas);
 
     /// <summary>As pernas da oferta como UM bloco same-game, com a odd combinada vista.</summary>
     private PlacementResult Apostar(ITurbinadasPort? porta, OfertaTurbinada oferta, string? id, decimal valor = 10m,
@@ -248,12 +279,13 @@ public sealed class VitrineTests : IDisposable
     }
 
     [Fact]
-    public void O_aceite_honra_a_aposta_sugerida()
+    public void O_aceite_honra_a_aposta_sugerida_como_Criar_aposta_comum()
     {
         Jogo("cha", "soccer_efl_champ", 2, 1.50m, 4.00m, 6.00m);
         var porta = Montador();
         var s = porta.Sugerida(new FixtureId("cha"))!;
-        var r = Apostar(porta, s, s.Id);
+        // Sem id de oferta: o bloco e re-cotado pela casa e da a MESMA odd (margem normal).
+        var r = Apostar(porta, s, null);
         r.Status.Should().Be(PlacementStatus.Aceita, r.Motivo);
         r.OddTotal.Should().Be(s.OddTurbinada);
     }
