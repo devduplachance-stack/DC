@@ -35,9 +35,18 @@ public sealed class IngestaoModule : IModule
         services.AddSingleton<FechamentoPriceBook>();
         services.AddSingleton<IFechamentoPort>(sp => sp.GetRequiredService<FechamentoPriceBook>());
         services.AddSingleton<ICapturaFechamentoPort>(sp => sp.GetRequiredService<FechamentoPriceBook>());
+        // Cobertura do modelo de gols (feed real pre-jogo) para o relatorio de Precificacao.
+        services.AddSingleton<DuplaChance.Ingestao.OddsApiIo.CoberturaModeloOddsApiIo>();
+        services.AddSingleton<ICoberturaModeloPort>(sp => sp.GetRequiredService<DuplaChance.Ingestao.OddsApiIo.CoberturaModeloOddsApiIo>());
         // IAjusteOddsPort (fator global do admin) vem do BackOffice: sem ele a API nao sobe, de proposito.
         services.AddSingleton<PriceBookOddsPort>();
         services.AddSingleton<IOddsIngestionPort>(sp => sp.GetRequiredService<PriceBookOddsPort>());
+        // Vitrine: ligas principais + Odds Turbinadas (promo; o aceite honra a odd turbinada da oferta vigente).
+        services.Configure<Vitrine.VitrineOpcoes>(config.GetSection(Vitrine.VitrineOpcoes.Secao));
+        services.AddSingleton<Vitrine.MontadorTurbinadas>(sp => new Vitrine.MontadorTurbinadas(
+            sp.GetRequiredService<PriceBook>(), sp.GetRequiredService<PriceBookOddsPort>(), sp.GetRequiredService<TimeProvider>(),
+            sp.GetRequiredService<IOptions<Vitrine.VitrineOpcoes>>(), config));
+        services.AddSingleton<ITurbinadasPort>(sp => sp.GetRequiredService<Vitrine.MontadorTurbinadas>());
 
         services.AddSingleton<FeedSimulado>();
         // Precificacao (prob. justa -> odd base por familia x tier da ancora): reutilizavel por qualquer fonte;
@@ -275,9 +284,25 @@ public sealed class IngestaoModule : IModule
                 j.Jogo.ArbitroPais,
                 Esportes.DoJogo(j.Jogo),
                 // Ao vivo real (odds-api.io WS): placar e relogio; null sem o WebSocket ou fora do ao vivo.
-                sp.GetService<IEstadoAoVivo>()?.Obter(j.Jogo.Id) is { } av ? new AoVivoResposta(av.PlacarCasa, av.PlacarFora, av.Minuto, av.SegundosJogados, av.RelogioRodando, av.Suspenso) : null)).ToList()))
+                sp.GetService<IEstadoAoVivo>()?.Obter(j.Jogo.Id) is { } av ? new AoVivoResposta(av.PlacarCasa, av.PlacarFora, av.Minuto, av.SegundosJogados, av.RelogioRodando, av.Suspenso) : null,
+                Esportes.SportKey(j.Jogo))).ToList()))
             .AllowAnonymous()
             .WithTags("Ingestao");
+
+        // Vitrine (publico): whitelist das ligas principais (o front mostra so as que tem jogo) e as Odds Turbinadas
+        // vigentes, montadas por regra sobre o book. O aceite honra a odd turbinada pelo id da oferta.
+        endpoints.MapGet("/api/vitrine", Ok<VitrineResposta> (IOptions<Vitrine.VitrineOpcoes> opcoes, ITurbinadasPort turbinadas, PriceBook book) =>
+            TypedResults.Ok(new VitrineResposta(opcoes.Value.LigasEfetivas(), turbinadas.Vigentes().Select(o => new OfertaTurbinadaResposta(
+                o.Id, o.Titulo, o.Criterio, o.OddOriginal, o.OddTurbinada, o.Fator, o.ValorMaximo,
+                o.Pernas.Select(p =>
+                {
+                    var v = book.ObterVinculo(p.Selecao);
+                    return new PernaTurbinadaResposta(p.Jogo.Value, p.Mercado.Value, p.Selecao.Value, v?.RotuloSelecao ?? p.Selecao.Value,
+                        v?.NomeMercado ?? p.Mercado.Value, v is { Mandante: { } m, Visitante: { } vi } ? $"{m} x {vi}" : p.Jogo.Value,
+                        p.OddOriginal, p.OddTurbinada, p.Versao);
+                }).ToList())).ToList())))
+            .AllowAnonymous()
+            .WithTags("Vitrine");
 
         // Tempo real (publico, como o precos): um evento SSE por mudanca de odd/estado/mercado. O fetch de
         // /api/ingestao/precos continua sendo a carga inicial e o fallback. Fora do OpenAPI (nao e JSON).

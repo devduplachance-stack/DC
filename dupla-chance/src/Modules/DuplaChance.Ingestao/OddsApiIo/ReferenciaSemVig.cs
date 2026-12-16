@@ -20,7 +20,10 @@ public sealed record CotacaoCasa(
 public sealed record Referencia(NivelReferencia Nivel, IReadOnlyList<string> Casas, IReadOnlyList<decimal> Probabilidades, DateTimeOffset? AtualizadoEm)
 {
     /// <summary>Tier para a margem: sharp (ON Sharp, Betfair liquido, mediana de 2+) ou varejo (1 casa so).</summary>
-    public TierAncora Tier => Nivel == NivelReferencia.Unica ? TierAncora.Varejo : TierAncora.Sharp;
+    public TierAncora Tier => TierForcado ?? (Nivel == NivelReferencia.Unica ? TierAncora.Varejo : TierAncora.Sharp);
+
+    /// <summary>Tier imposto (ex.: 1x2 reconstruido da dupla chance nativa = varejo, qualquer que seja o nivel da DC).</summary>
+    public TierAncora? TierForcado { get; init; }
 
     public string Fonte => $"{ReferenciaSemVig.Rotulo(Nivel)}({string.Join("+", Casas)})";
 }

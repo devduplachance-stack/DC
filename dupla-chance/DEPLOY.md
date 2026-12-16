@@ -84,6 +84,7 @@ O `ASPNETCORE_ENVIRONMENT=Production` já vem na imagem.
 | `Feed__OddsApiIo__IntervaloPreJogo` | `00:05:00` | polling pré-jogo (mínimo 1 min). ~25–40 req por rodada com as 24 competições → ~300–500 req/h; plano pago: 5000/h |
 | `Feed__OddsApiIo__WebSocket` | `false` | ao vivo real: UMA conexão `wss://api.odds-api.io/v3/ws` (add-on pago, 2x o preço do REST; até 2 conexões por chave — não rodar 2 réplicas com WS ligado). Pré-jogo segue no REST. O simulador ao vivo nunca roda com oddsapiio |
 | `Feed__OddsApiIo__MaxIdadeOddAoVivoSegundos` | `180` | odd ao vivo mais velha que isto fecha o mercado até a próxima atualização |
+| `Feed__OddsApiIo__MaxIdadeOddPreJogoMinutos` | `0` (sem teto) | pré-jogo (REST): a presença do mercado na resposta vale como preço atual (o `updatedAt` do feed é a hora da última **mudança** de preço, não uma confirmação). `> 0` impõe um teto de idade. Substitui `Feed__OddsApiIo__MaxIdadeOddMinutos` (ignorada) |
 | `Feed__OddsApiIo__ReconexaoInicialSegundos` / `__ReconexaoMaximaSegundos` | `2` / `60` | backoff de reconexão do WS (429 respeita o `Retry-After`; 1013 ≥ 5 s) |
 | `Feed__OddsApiIo__VarreduraAoVivoSegundos` | `300` | rebusca de placar/status por `GET /events` (score/status não têm replay) |
 | `Feed__OddsApiIo__LiquidacaoExterna` | `true` | escanteios/cartões ofertados (margem exótica) e liquidados pelo `POST /settlements/grade`; `false` = nem são ofertados |
@@ -96,10 +97,13 @@ O `ASPNETCORE_ENVIRONMENT=Production` já vem na imagem.
 | `Feed__OddsApiIo__LinhasTotaisPreJogo` / `__LinhasHandicapPreJogo` | `1.5,2.5,3.5,4.5` / `-2,-1.5,…,2` | linhas principais do futebol pré-jogo (sem quarto); vazio = as N mais próximas (`LinhasTotais`), como ao vivo |
 | `Feed__OddsApiIo__LinhasTotalTime` | `0.5,1.5,2.5` | linhas do total de gols de cada time (modelo) |
 | `Precificacao__Margens__PlacarExato` / `__GolsDerivados` / `__Tempo` / `__HandicapEuropeu` | `0.12` / `0.07` / `0.08` / `0.07` | margens das famílias novas (empate anula = a do 1x2, como a DC) |
-| `Feed__OddsApiIo__Referencia__LiquidezMinimaExchange` | `500` | volume casado mínimo (`orderBook.marketMatched`, £) para o Betfair ancorar como sharp; abaixo (ou sem o dado) cai para mediana/Bet365. `0` desliga o gate (o spread ≤ `SpreadMaximoExchange` continua) |
+| `Feed__OddsApiIo__Referencia__LiquidezMinimaExchange` | `500` | volume casado mínimo (`orderBook.marketMatched`, £) — o `/odds/multi` sempre pede `includeOrderBook=true` para o Betfair ancorar como sharp; abaixo (ou sem o dado) cai para mediana/Bet365. `0` desliga o gate (o spread ≤ `SpreadMaximoExchange` continua) |
 | `Risco__TetoRetornoPorBilhete` | `50000` | teto de pagamento: retorno possível máximo por bilhete (simples, múltipla, Criar Aposta, pernas mistas); a recusa diz o valor máximo que cabe |
 | `Risco__TetoOddCombinada` | `1000` | teto de pagamento: odd combinada máxima. (múltipla e bloco same-game) |
 | `Risco__OddMaximaPorSelecao` | `500` | odd máxima de uma seleção avulsa. Na grade do placar exato, célula acima dela aparece cinza ("acima do limite da casa") e não é clicável; o front lê o valor em `GET /api/risco/limites` (público). **Substitui `Risco__OddMaximaCasa`** (que limitava a odd total em 20); `Risco__PremioMaximoPorBilhete` foi unificado em `Risco__TetoRetornoPorBilhete` — se as duas variáveis antigas estiverem no Render, são ignoradas (podem ser removidas quando quiser) |
+| `Vitrine__LigasPrincipais__0..N` | padrão (top-5, UCL, UEL, Brasileirão A, Libertadores, NBA, NFL, Slams + Masters ATP) | whitelist **ordenada** de `sport_key` das "Ligas populares" da home (sufixo `*` = prefixo, ex.: `tennis_atp_wimbledon*`); só aparecem as que têm jogo; as demais seguem na lista completa. Também restringe as Odds Turbinadas |
+| `Vitrine__FatorOddTurbinada` | `1.15` | Odds Turbinadas (loss-leader): odd ofertada × fator, clampada em `Risco__OddMaximaPorSelecao`/`TetoOddCombinada`; o aceite honra a odd turbinada (pela versão do preço) e o `valorMaximo` respeita `TetoRetornoPorBilhete` |
+| `Vitrine__OddMinimaPernaTurbinada` / `Vitrine__PernasMultiplaTurbinada` | `1.30` / `3` | perna mínima elegível e nº de pernas das múltiplas turbinadas |
 | `CriarAposta__PontosMargem` | `0.03` | Bet Builder same-game: margem do combo = overround do 1x2 + estes pontos |
 | `CriarAposta__OddMinima` | `1.10` | odd base mínima do combo (antes do fator global) |
 | `CriarAposta__MaxPernas` | `8` | máximo de pernas por combo |

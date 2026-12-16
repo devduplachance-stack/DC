@@ -52,10 +52,10 @@ public sealed class FeedSimulado : IOddsFeedSource
         string Estadio, string Cidade, string Arbitro, string ArbitroPais);
 
     private static Metadados Brasileirao(string estadio, string cidade, string arbitro)
-        => new("brasileirao-serie-a", "Brasileirão Série A", "Brasil", "Rodada 32", estadio, cidade, arbitro, "BRA");
+        => new("simulado:soccer_brazil_campeonato", "Brasileirão Série A", "Brasil", "Rodada 32", estadio, cidade, arbitro, "BRA");
 
     private static Metadados PremierLeague(string estadio, string cidade, string arbitro)
-        => new("premier-league", "Premier League", "Inglaterra", "Rodada 14", estadio, cidade, arbitro, "ENG");
+        => new("simulado:soccer_epl", "Premier League", "Inglaterra", "Rodada 14", estadio, cidade, arbitro, "ENG");
 
     private static readonly Dictionary<string, Metadados> MetadadosPorJogo = new()
     {

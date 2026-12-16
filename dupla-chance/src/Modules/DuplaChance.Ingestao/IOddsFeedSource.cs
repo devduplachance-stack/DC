@@ -11,4 +11,10 @@ public interface IOddsFeedSource
 
     /// <summary>Busca o catalogo e os precos vigentes.</summary>
     Task<LoteOdds> BuscarAsync(CancellationToken ct = default);
+
+    /// <summary>
+    /// O lote traz o retrato COMPLETO de cada jogo que contem (ex.: odds-api.io pre-jogo): mercado pre-jogo de um jogo
+    /// presente que nao veio parou de ser cotado e sai do book (PriceBook.Reconciliar). Padrao false: so inclui/atualiza.
+    /// </summary>
+    bool LoteCompletoPorJogo => false;
 }

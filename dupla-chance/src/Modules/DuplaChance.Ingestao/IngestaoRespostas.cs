@@ -40,7 +40,18 @@ public sealed record PrecosJogoResposta(
     string? Arbitro = null,
     string? ArbitroPais = null,
     string Esporte = Esportes.Futebol,
-    AoVivoResposta? AoVivo = null);
+    AoVivoResposta? AoVivo = null,
+    string? Competicao = null); // aditivo: sport_key do catalogo ("soccer_epl"): casa com Vitrine:LigasPrincipais
+
+/// <summary>Vitrine: whitelist ordenada das ligas principais (sport_key; "*" = prefixo) e as odds turbinadas vigentes.</summary>
+public sealed record VitrineResposta(IReadOnlyList<string> LigasPrincipais, IReadOnlyList<OfertaTurbinadaResposta> Turbinadas);
+
+/// <summary>Uma oferta turbinada: odd original (riscada) e a turbinada; pernas com as duas odds.</summary>
+public sealed record OfertaTurbinadaResposta(string Id, string Titulo, string Criterio, decimal OddOriginal, decimal OddTurbinada,
+    decimal Fator, decimal ValorMaximo, IReadOnlyList<PernaTurbinadaResposta> Pernas);
+
+public sealed record PernaTurbinadaResposta(string Jogo, string Mercado, string Selecao, string Rotulo, string NomeMercado,
+    string DescricaoJogo, decimal OddOriginal, decimal OddTurbinada, long Versao);
 
 /// <summary>
 /// Estado ao vivo REAL (odds-api.io pelo WebSocket): placar, minuto/segundos (contados para frente entre os

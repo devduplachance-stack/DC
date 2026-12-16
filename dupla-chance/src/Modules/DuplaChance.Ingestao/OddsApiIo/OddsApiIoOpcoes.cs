@@ -137,9 +137,15 @@ public sealed class OddsApiIoOpcoes
             .Where(x => x is not null).Select(x => x!.Value).Distinct().ToList();
 
     /// <summary>
-    /// Odd mais velha que isto (updatedAt do mercado) nao e preco valido: a casa cai para o proximo nivel
-    /// da hierarquia. Mercado sem updatedAt tambem nao vale.
+    /// PRE-JOGO (REST): teto de idade do updatedAt do mercado, em minutos. 0 (padrao) = sem teto: a presenca do mercado
+    /// na resposta vale como preco atual. No feed real o updatedAt e a hora da ULTIMA MUDANCA de preco (nao uma
+    /// confirmacao): mercado estavel fica horas/dias sem mudar e continua sendo o preco da casa; o corte antigo de
+    /// 60 min descartava 1x2/totais/ambas marcam. Ao vivo vale MaxIdadeOddAoVivoSegundos.
     /// </summary>
+    public int MaxIdadeOddPreJogoMinutos { get; set; }
+
+    /// <summary>Substituida por MaxIdadeOddPreJogoMinutos (pre-jogo) e MaxIdadeOddAoVivoSegundos (ao vivo); ignorada.</summary>
+    [Obsolete("Ignorada: pre-jogo usa MaxIdadeOddPreJogoMinutos (0 = sem teto); ao vivo, MaxIdadeOddAoVivoSegundos.")]
     public int MaxIdadeOddMinutos { get; set; } = 60;
 
     /// <summary>Ao vivo (WebSocket): odd mais velha que isto nao e preco valido (o mercado fecha ate a proxima atualizacao).</summary>

@@ -37,7 +37,9 @@ public sealed class AtualizadorPrecos
             var agora = _relogio.GetUtcNow();
             var aplicados = _fonteDoBook is not null && _fonteDoBook != fonte
                 ? _book.Substituir(lote, agora)
-                : _book.Atualizar(lote, agora);
+                : _fonte.LoteCompletoPorJogo
+                    ? _book.Reconciliar(lote, agora) // mercado que parou de vir sai (jogo ausente do lote nao e tocado)
+                    : _book.Atualizar(lote, agora);
             _fonteDoBook = fonte;
             return new ResultadoAtualizacao(fonte, lote.Jogos.Count, lote.Mercados.Count, aplicados, agora);
         }

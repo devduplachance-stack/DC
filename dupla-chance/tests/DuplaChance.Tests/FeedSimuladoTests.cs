@@ -67,8 +67,8 @@ public sealed class FeedSimuladoTests
             [("Inglaterra", "Premier League")] = 2,
         });
         // A competicao interna acompanha a liga.
-        Lote.Jogos.Where(f => f.Liga == "Premier League").Should().OnlyContain(f => f.CompetitionId == "premier-league");
-        Lote.Jogos.Where(f => f.Pais == "Brasil").Should().OnlyContain(f => f.CompetitionId == "brasileirao-serie-a");
+        Lote.Jogos.Where(f => f.Liga == "Premier League").Should().OnlyContain(f => f.CompetitionId == "simulado:soccer_epl");
+        Lote.Jogos.Where(f => f.Pais == "Brasil").Should().OnlyContain(f => f.CompetitionId == "simulado:soccer_brazil_campeonato");
     }
 
     [Fact]

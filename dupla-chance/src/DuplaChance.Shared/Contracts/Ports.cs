@@ -224,3 +224,33 @@ public interface ICapturaFechamentoPort
 {
     IReadOnlyList<FechamentoSelecao> FechamentosDeJogosIniciados(DateTimeOffset agora);
 }
+
+/// <summary>
+/// Cobertura do modelo de gols no ultimo ciclo pre-jogo do feed: jogos de futebol pre-jogo avaliados, quantos tiveram o
+/// modelo calibrado e, dos que nao, por que (sem 1x2 justo / sem linha .5 de total).
+/// </summary>
+public sealed record CoberturaModeloGols(int JogosFutebolPreJogo, int ComModelo, int SemUmXDois, int SemLinhaMeia, DateTimeOffset Em);
+
+/// <summary>Leitura da cobertura do modelo de gols (null = nenhum ciclo do feed real ainda).</summary>
+public interface ICoberturaModeloPort
+{
+    CoberturaModeloGols? Atual();
+}
+
+/// <summary>Perna de uma oferta turbinada: a odd ofertada normal (com a versao do preco) e a odd turbinada honrada no aceite.</summary>
+public sealed record PernaTurbinada(FixtureId Jogo, MarketId Mercado, SelectionId Selecao, decimal OddOriginal, long Versao, decimal OddTurbinada);
+
+/// <summary>
+/// "Odds Turbinadas" (promo/loss-leader): aposta simples ou multipla montada por regra sobre jogos das ligas principais,
+/// com a odd ofertada multiplicada por um fator (clampada nos tetos). Id deterministico: muda quando muda qualquer preco.
+/// </summary>
+public sealed record OfertaTurbinada(string Id, string Titulo, string Criterio, IReadOnlyList<PernaTurbinada> Pernas,
+    decimal OddOriginal, decimal OddTurbinada, decimal Fator, decimal ValorMaximo);
+
+/// <summary>Ofertas turbinadas vigentes (o aceite honra a odd turbinada so de oferta que ainda vale, com os precos de agora).</summary>
+public interface ITurbinadasPort
+{
+    IReadOnlyList<OfertaTurbinada> Vigentes();
+    OfertaTurbinada? Vigente(string id);
+}
+

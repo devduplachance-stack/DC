@@ -1,3 +1,4 @@
+using DuplaChance.Shared.Contracts;
 using System.Text.RegularExpressions;
 using DuplaChance.Shared.Domain;
 
@@ -19,9 +20,11 @@ public sealed record LinhaRelatorioPrecificacao(
     int SimplesLiquidadas, decimal Apostado, decimal Pago, decimal Ggr, decimal? HoldReal,
     int ComClv, decimal? ClvMedio, decimal? VariacaoProbMedia);
 
+/// <param name="Modelo">Cobertura do modelo de gols no ultimo ciclo pre-jogo do feed (jogos com modelo calibrado); null sem feed real.</param>
 public sealed record RelatorioPrecificacaoResposta(
     DateTimeOffset De, DateTimeOffset Ate, LinhaRelatorioPrecificacao Total,
-    IReadOnlyList<LinhaRelatorioPrecificacao> PorMercado, IReadOnlyList<LinhaRelatorioPrecificacao> PorLiga);
+    IReadOnlyList<LinhaRelatorioPrecificacao> PorMercado, IReadOnlyList<LinhaRelatorioPrecificacao> PorLiga,
+    CoberturaModeloGols? Modelo = null);
 
 /// <summary>
 /// Hold teorico x GGR real e CLV por mercado e por liga (backoffice, so gestao). Le os bilhetes criados no periodo;
@@ -31,8 +34,13 @@ public sealed class RelatorioPrecificacao
 {
     private static readonly Regex Linha = new(@"_[+-]?\d+(\.\d+)?$", RegexOptions.Compiled);
     private readonly OrquestradorDbContext _db;
+    private readonly ICoberturaModeloPort? _modelo;
 
-    public RelatorioPrecificacao(OrquestradorDbContext db) => _db = db;
+    public RelatorioPrecificacao(OrquestradorDbContext db, ICoberturaModeloPort? modelo = null)
+    {
+        _db = db;
+        _modelo = modelo;
+    }
 
     public static string GrupoMercado(BilheteSelecao s)
         => Linha.Replace(AvaliadorMercado.TipoEOpcao(s.FixtureId, s.MarketId, s.SelectionId).Tipo, "");
@@ -60,7 +68,8 @@ public sealed class RelatorioPrecificacao
 
         return new RelatorioPrecificacaoResposta(de, ate, Linhar("total", itens),
             itens.GroupBy(i => GrupoMercado(i.S)).OrderBy(g => g.Key).Select(g => Linhar(g.Key, g.ToList())).ToList(),
-            itens.GroupBy(i => i.S.Competicao ?? "(sem liga)").OrderBy(g => g.Key).Select(g => Linhar(g.Key, g.ToList())).ToList());
+            itens.GroupBy(i => i.S.Competicao ?? "(sem liga)").OrderBy(g => g.Key).Select(g => Linhar(g.Key, g.ToList())).ToList(),
+            _modelo?.Atual());
     }
 
     private sealed record Item(BilheteSelecao S, bool Simples, decimal Valor, decimal? Pago, decimal? Fechamento = null);

@@ -33,6 +33,9 @@ public sealed class FonteOddsComFallback : IOddsFeedSource
 
     public string Nome => _nome;
 
+    // Vale o de quem entregou o ultimo lote.
+    public bool LoteCompletoPorJogo => _nome == _real.Nome ? _real.LoteCompletoPorJogo : _simulado.LoteCompletoPorJogo;
+
     public async Task<LoteOdds> BuscarAsync(CancellationToken ct = default)
     {
         await _uma.WaitAsync(ct);

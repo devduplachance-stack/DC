@@ -156,6 +156,43 @@ public sealed class PriceBook
         }
     }
 
+    /// <summary>
+    /// Pre-jogo com retrato completo por jogo (odds-api.io): para cada jogo PRESENTE no lote, os mercados pre-jogo dele
+    /// (e as selecoes de mercados presentes) que nao vieram saem do book; depois aplica o lote como Atualizar. Jogo
+    /// ausente do lote (ex.: rodada cortada pelo orcamento) nao e tocado; mercado ao vivo (Market.AoVivo) tambem nao.
+    /// O fechamento do CLV ja capturado fica (vive a parte).
+    /// </summary>
+    public int Reconciliar(LoteOdds lote, DateTimeOffset agora)
+    {
+        lock (_trava)
+        {
+            var antes = FotoSemTrava();
+            var jogos = lote.Jogos.Select(j => j.Id).ToHashSet();
+            var mercadosLote = lote.Mercados.Select(m => m.Id).ToHashSet();
+            var selecoesLote = lote.Selecoes.Select(x => x.Id).ToHashSet();
+            var mercadosFora = _mercados.Values
+                .Where(m => jogos.Contains(m.FixtureId) && !m.AoVivo && !mercadosLote.Contains(m.Id))
+                .Select(m => m.Id).ToHashSet();
+            var selecoesFora = _selecoes.Values
+                .Where(x => mercadosFora.Contains(x.MarketId) || (mercadosLote.Contains(x.MarketId) && !selecoesLote.Contains(x.Id)))
+                .Select(x => x.Id).ToList();
+            foreach (var id in selecoesFora)
+            {
+                _selecoes.Remove(id);
+                _precos.Remove(id);
+                _ordemSelecoes.Remove(id);
+            }
+            foreach (var id in mercadosFora)
+            {
+                _mercados.Remove(id);
+                _ordemMercados.Remove(id);
+            }
+            var aplicados = AplicarSemTrava(lote, agora);
+            PublicarSemTrava(antes);
+            return aplicados;
+        }
+    }
+
     private int AplicarSemTrava(LoteOdds lote, DateTimeOffset agora)
     {
         HashSet<MarketId>? mercadosIgnorados = null;
@@ -349,7 +386,7 @@ public sealed class PriceBook
                 .OrderBy(j => j.Inicio).ThenBy(j => j.Id.Value)
                 .Select(j => new JogoNoBook(j, _mercados.Values
                     .Where(m => m.FixtureId == j.Id)
-                    .OrderBy(m => _ordemMercados[m.Id])
+                    .OrderBy(m => OrdemMercados.Prioridade(m.Tipo)).ThenBy(m => _ordemMercados[m.Id])
                     .Select(m => new MercadoNoBook(m, MercadoAbertoSemTrava(m.Id), _selecoes.Values
                         .Where(s => s.MarketId == m.Id)
                         .OrderBy(s => _ordemSelecoes[s.Id])
@@ -368,7 +405,7 @@ public sealed class PriceBook
             if (!_jogos.TryGetValue(jogo, out var j)) return null;
             return new JogoNoBook(j, _mercados.Values
                 .Where(m => m.FixtureId == j.Id)
-                .OrderBy(m => _ordemMercados[m.Id])
+                .OrderBy(m => OrdemMercados.Prioridade(m.Tipo)).ThenBy(m => _ordemMercados[m.Id])
                 .Select(m => new MercadoNoBook(m, MercadoAbertoSemTrava(m.Id), _selecoes.Values
                     .Where(s => s.MarketId == m.Id)
                     .OrderBy(s => _ordemSelecoes[s.Id])

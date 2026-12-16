@@ -74,7 +74,8 @@ public sealed class OrquestradorModule : IModule
                     s.Odd, s.Versao, string.IsNullOrWhiteSpace(s.Bloco) ? null : s.Bloco, s.OddBloco)).ToList(),
                 new Money(req.Valor),
                 req.RequestId ?? "",
-                req.OddCombinada);
+                req.OddCombinada,
+                string.IsNullOrWhiteSpace(req.Turbinada) ? null : req.Turbinada.Trim());
 
             var r = servico.Apostar(aposta);
 
@@ -220,7 +221,8 @@ public sealed record ApostaRequest(
     string Tipo,
     decimal Valor,
     List<ApostaSelecaoRequest>? Selecoes,
-    decimal? OddCombinada = null); // Criar Aposta: a odd combinada que o cliente viu (a casa confere)
+    decimal? OddCombinada = null, // Criar Aposta: a odd combinada que o cliente viu (a casa confere)
+    string? Turbinada = null);    // Odds Turbinadas: id da oferta (a casa honra a odd turbinada se a oferta segue vigente)
 
 /// <param name="Bloco">
 /// Aditivo: chave do bloco same-game ("Criar aposta" ligado) a que a selecao pertence. Selecoes com a mesma chave

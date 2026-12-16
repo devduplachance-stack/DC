@@ -28,11 +28,14 @@ public static class Esportes
     }
 
     /// <summary>Esporte pelo CompetitionId ("{fonte}:{sport_key}" na The Odds API).</summary>
-    public static string DoJogo(Fixture jogo)
+    public static string DoJogo(Fixture jogo) => DoSportKey(SportKey(jogo));
+
+    /// <summary>sport_key do catalogo pelo CompetitionId ("{fonte}:{sport_key}" -> "{sport_key}").</summary>
+    public static string SportKey(Fixture jogo)
     {
         var c = jogo.CompetitionId ?? "";
         var i = c.IndexOf(':');
-        return DoSportKey(i >= 0 ? c[(i + 1)..] : c);
+        return i >= 0 ? c[(i + 1)..] : c;
     }
 
     /// <summary>Esporte sem empate no resultado (moneyline de 2 vias: so Casa/Fora).</summary>

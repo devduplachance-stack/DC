@@ -11,13 +11,24 @@ namespace DuplaChance.Ingestao.OddsApiIo;
 /// <param name="DesvioNativa">Sanity-check da DC: maior |p derivada - p da DC nativa de-vigada| (null sem nativa).</param>
 public sealed record AncoraMercado(MarketId Mercado, string Tipo, NivelReferencia Nivel, IReadOnlyList<string> Casas,
     FamiliaMercado Familia = FamiliaMercado.Resultado3Vias, TierAncora Tier = TierAncora.Sharp, decimal Margem = 0m,
-    bool DerivadaDe1x2 = false, bool DoModelo = false, decimal? DesvioNativa = null)
+    bool DerivadaDe1x2 = false, bool DoModelo = false, decimal? DesvioNativa = null, bool ReconstruidoDaDc = false)
 {
-    public string Fonte => $"{ReferenciaSemVig.Rotulo(Nivel)}({string.Join("+", Casas)}){(DerivadaDe1x2 ? " derivada do 1x2" : "")}{(DoModelo ? " via modelo de gols" : "")}";
+    public string Fonte => $"{ReferenciaSemVig.Rotulo(Nivel)}({string.Join("+", Casas)}){(ReconstruidoDaDc ? " reconstruido da dupla chance" : "")}{(DerivadaDe1x2 ? " derivada do 1x2" : "")}{(DoModelo ? " via modelo de gols" : "")}";
 }
 
-/// <summary>Lote mapeado do odds-api.io + a ancora de cada mercado.</summary>
-public sealed record LoteOddsApiIo(LoteOdds Lote, IReadOnlyList<AncoraMercado> Ancoras);
+/// <summary>Lote mapeado do odds-api.io + a ancora de cada mercado (+ o status do modelo de gols por jogo).</summary>
+public sealed record LoteOddsApiIo(LoteOdds Lote, IReadOnlyList<AncoraMercado> Ancoras, IReadOnlyList<StatusModeloJogo>? Modelo = null);
+
+/// <summary>
+/// Modelo de gols de um jogo de futebol pre-jogo (MercadosModelo ligado): calibrou (com quantos mercados emitidos e o
+/// tier herdado do 1x2) ou o motivo de nao calibrar.
+/// </summary>
+public sealed record StatusModeloJogo(FixtureId Jogo, string Mandante, string Visitante, bool Calibrou, int Mercados,
+    TierAncora? Tier, string? Motivo)
+{
+    public const string SemUmXDois = "sem 1x2 justo";
+    public const string SemLinhaMeia = "sem linha .5";
+}
 
 /// <summary>
 /// Contexto da rodada: casas que nao valem (down; degraded salvo AceitarCasaDegradada), o "agora", as
@@ -58,7 +69,7 @@ public sealed record ContextoMapeamento(
 ///
 /// Preco de cada mercado: a referencia sem vig escolhida pela hierarquia (ReferenciaSemVig) entre as
 /// cotacoes VALIDAS das casas (casa nao invalida, mercado com updatedAt e nao mais velho que
-/// MaxIdadeOddMinutos, todas as selecoes com odd &gt; 1) -> IPrecificador (margem por familia e tier da
+/// teto opcional MaxIdadeOddPreJogoMinutos no pre-jogo / MaxIdadeOddAoVivoSegundos ao vivo, todas as selecoes com odd &gt; 1) -> IPrecificador (margem por familia e tier da
 /// ancora: varejo = 1 casa so, margem maior). Sem referencia: o mercado fica de fora (odd ausente/velha
 /// nunca vira preco). O fator global entra depois, na oferta.
 /// </summary>
@@ -134,6 +145,7 @@ public static class OddsApiIoMapeador
         var selecoes = new List<Selection>();
         var precos = new List<Price>();
         var ancoras = new List<AncoraMercado>();
+        var modelo = new List<StatusModeloJogo>();
         var vistos = new HashSet<long>();
 
         foreach (var (e, liga) in eventos)
@@ -144,10 +156,11 @@ public static class OddsApiIoMapeador
 
             var jogo = MapearJogo(e, liga);
             var antes = mercados.Count;
-            MapearMercados(jogo, e, ctx, mercados, selecoes, precos, ancoras);
+            MapearMercados(jogo, e, ctx, mercados, selecoes, precos, ancoras, statusModelo: modelo);
             if (mercados.Count > antes) jogos.Add(jogo);
         }
-        return new LoteOddsApiIo(new LoteOdds(jogos, mercados, selecoes, precos), ancoras);
+        var publicados = jogos.Select(j => j.Id).ToHashSet();
+        return new LoteOddsApiIo(new LoteOdds(jogos, mercados, selecoes, precos), ancoras, modelo.Where(x => publicados.Contains(x.Jogo)).ToList());
     }
 
     /// <summary>Selecao de um mercado: id da casa, rotulo, campo do odds-api.io (+ campo alternativo).</summary>
@@ -167,9 +180,10 @@ public static class OddsApiIoMapeador
     public static void MapearMercados(
         Fixture jogo, OiEventoOdds e, ContextoMapeamento ctx,
         List<Market> mercados, List<Selection> selecoes, List<Price> precos, List<AncoraMercado> ancoras,
-        bool aoVivo = false, (int Casa, int Fora)? placar = null)
+        bool aoVivo = false, (int Casa, int Fora)? placar = null, List<StatusModeloJogo>? statusModelo = null)
     {
         string m = jogo.Mandante, v = jogo.Visitante;
+        var ancorasAntes = ancoras.Count;
         var esporte = Esportes.DoJogo(jogo);
         var semEmpate = Esportes.SemEmpate(esporte);
         var tenis = esporte == Esportes.Tenis;
@@ -206,7 +220,8 @@ public static class OddsApiIoMapeador
         }
 
         // Mercado + selecoes + precos (prob. justa -> precificador) + ancora.
-        void Publicar(string tipo, string nome, Opcao[] opcoes, Referencia r, bool derivada = false, bool doModelo = false, decimal? desvio = null)
+        void Publicar(string tipo, string nome, Opcao[] opcoes, Referencia r, bool derivada = false, bool doModelo = false, decimal? desvio = null,
+            bool daDc = false)
         {
             var mercadoId = new MarketId($"{jogo.Id.Value}:{tipo}");
             var asOf = r.AtualizadoEm ?? ctx.Agora;
@@ -221,7 +236,7 @@ public static class OddsApiIoMapeador
                     PriceState.Open, asOf.ToUnixTimeSeconds(), asOf, Math.Round(r.Probabilidades[i], 6)));
             }
             ancoras.Add(new AncoraMercado(mercadoId, tipo, r.Nivel, r.Casas, familia, r.Tier, ctx.Precificador.Margem(familia, r.Tier),
-                derivada, doModelo, desvio));
+                derivada, doModelo, desvio, daDc));
         }
 
         // Moneyline / 1 linha so (sem hdp): a 1a linha do mercado de cada casa.
@@ -245,14 +260,21 @@ public static class OddsApiIoMapeador
         }
         else
         {
-            r1x2 = Adicionar("1x2", "Resultado final",
-                [new("casa", m, "home"), new("empate", "Empate", "draw"), new("fora", v, "away")], Primeira(MercadoML));
+            Opcao[] op1x2 = [new("casa", m, "home"), new("empate", "Empate", "draw"), new("fora", v, "away")];
+            r1x2 = Adicionar("1x2", "Resultado final", op1x2, Primeira(MercadoML));
 
             // Dupla chance e Empate anula: SEMPRE da distribuicao justa do 1x2 (ja de-vigada; Shin nas casas). A DC nativa
             // (home=1X, draw=12, away=X2; ou chaves "1X/12/X2") fica so como sanity-check (desvio na ancora/log); sem
             // 1x2, a nativa e o fallback.
             Opcao[] opDc = [new("1x", $"{m} ou empate", "home", "1X"), new("12", $"{m} ou {v}", "draw", "12"), new("x2", $"Empate ou {v}", "away", "X2")];
             var nativa = Referenciar(opDc, Primeira(MercadoDuplaChance), alvo: 2m);
+            // Sem 1x2 valido, mas com DC nativa: o 1x2 sai da DC pela identidade (casa = 1 - X2, empate = 1X + X2 - 1,
+            // fora = 1 - 1X), SEMPRE como varejo (o modelo que calibrar nele herda varejo). A DC nunca sai sozinha.
+            if (r1x2 is null && nativa is not null && UmXDoisDaDuplaChance(nativa) is { } reconstruido)
+            {
+                r1x2 = reconstruido;
+                Publicar("1x2", "Resultado final", op1x2, r1x2, daDc: true);
+            }
             if (r1x2 is not null)
             {
                 var dc = DuplaChanceDe1x2(r1x2);
@@ -261,8 +283,6 @@ public static class OddsApiIoMapeador
                 Publicar("dupla_chance", "Dupla chance", opDc, dc, derivada: true, desvio: desvio);
                 Publicar("empate_anula", "Empate anula", [new("casa", m, "home"), new("fora", v, "away")], EmpateAnulaDe1x2(r1x2), derivada: true);
             }
-            else if (nativa is not null)
-                Publicar("dupla_chance", "Dupla chance", opDc, nativa);
 
             // Modelo de gols (pre-jogo): calibrado no 1x2 justo + linhas .5 de total (as de referencia sharp, se houver).
             if (futebolPreJogo && o.MercadosModelo && r1x2 is not null)
@@ -326,6 +346,12 @@ public static class OddsApiIoMapeador
 
             if (modelo is not null) PublicarModelo(r1x2!, modelo);
         }
+
+        // Observabilidade: por jogo de futebol pre-jogo, se o modelo calibrou (e quantos mercados emitiu) ou por que nao.
+        if (futebolPreJogo && o.MercadosModelo && statusModelo is not null)
+            statusModelo.Add(modelo is not null
+                ? new StatusModeloJogo(jogo.Id, m, v, true, ancoras.Skip(ancorasAntes).Count(a => a.DoModelo), r1x2!.Tier, null)
+                : new StatusModeloJogo(jogo.Id, m, v, false, 0, null, r1x2 is null ? StatusModeloJogo.SemUmXDois : StatusModeloJogo.SemLinhaMeia));
 
         // Mercados do modelo de gols (pre-jogo, futebol): probabilidade = P(ganha)/(1 - P(devolve)) somando a matriz de
         // placares; mesma funcao (ModeloGols.DesfechoMercado) liquida pelo placar final. Ancora/tier = os do 1x2.
@@ -486,6 +512,20 @@ public static class OddsApiIoMapeador
     }
 
     /// <summary>Empate anula do 1x2 justo: casa = p_casa / (p_casa + p_fora), fora = p_fora / (p_casa + p_fora).</summary>
+    /// <summary>
+    /// 1x2 justo a partir da dupla chance justa [1X, 12, X2] (soma 2): casa = 1 - X2, empate = 1X + X2 - 1, fora = 1 - 1X.
+    /// Tier varejo imposto. Null se a DC for incoerente (alguma probabilidade fora de (0,1)): nem 1x2 nem DC saem.
+    /// </summary>
+    public static Referencia? UmXDoisDaDuplaChance(Referencia dc)
+    {
+        var d = dc.Probabilidades;
+        if (d.Count != 3) return null;
+        decimal casa = 1m - d[2], empate = d[0] + d[2] - 1m, fora = 1m - d[0];
+        if (casa <= 0m || empate <= 0m || fora <= 0m || casa >= 1m || empate >= 1m || fora >= 1m) return null;
+        var soma = casa + empate + fora; // = 1 com a DC de soma 2; normaliza o arredondamento
+        return dc with { Probabilidades = [casa / soma, empate / soma, fora / soma], TierForcado = TierAncora.Varejo };
+    }
+
     public static Referencia EmpateAnulaDe1x2(Referencia r1x2)
     {
         var p = r1x2.Probabilidades;
@@ -576,11 +616,18 @@ public static class OddsApiIoMapeador
             temProfLay ? profLay : null, linha.Casado());
     }
 
-    /// <summary>updatedAt presente e nao mais velho que MaxIdadeOddMinutos (ao vivo: MaxIdadeOddAoVivoSegundos).</summary>
+    /// <summary>
+    /// Preco vigente pela idade do updatedAt. Ao vivo: presente e nao mais velho que MaxIdadeOddAoVivoSegundos (corte
+    /// curto). Pre-jogo: a presenca na resposta basta (updatedAt = ultima MUDANCA, nao confirmacao), salvo teto opcional
+    /// MaxIdadeOddPreJogoMinutos &gt; 0.
+    /// </summary>
     public static bool Recente(DateTimeOffset? atualizadoEm, ContextoMapeamento ctx, bool aoVivo = false)
-        => atualizadoEm is { } t && ctx.Agora - t <= (aoVivo
-            ? TimeSpan.FromSeconds(Math.Max(10, ctx.Opcoes.MaxIdadeOddAoVivoSegundos))
-            : TimeSpan.FromMinutes(Math.Max(1, ctx.Opcoes.MaxIdadeOddMinutos)));
+    {
+        if (aoVivo)
+            return atualizadoEm is { } t && ctx.Agora - t <= TimeSpan.FromSeconds(Math.Max(10, ctx.Opcoes.MaxIdadeOddAoVivoSegundos));
+        var teto = ctx.Opcoes.MaxIdadeOddPreJogoMinutos;
+        return teto <= 0 || (atualizadoEm is { } u && ctx.Agora - u <= TimeSpan.FromMinutes(teto));
+    }
 
     /// <summary>
     /// Linhas com basis rest_of_match (Spread de futebol ao vivo em Bet365, SBOBET, ON Sharp...) convertidas para

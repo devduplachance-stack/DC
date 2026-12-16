@@ -63,12 +63,18 @@ public sealed class BetAcceptanceService : IBetAcceptanceService
     private readonly TimeSpan _atrasoAoVivo;
     private readonly IEsperaAceiteAoVivo _espera;
     private readonly ICriarApostaPort? _criarAposta;
+    private readonly ITurbinadasPort? _turbinadas;
+
+    /// <summary>Motivo quando o bilhete nao bate com a oferta turbinada (pernas diferentes, ou com bloco/Criar aposta).</summary>
+    public const string MotivoTurbinadaNaoConfere = "odd turbinada não confere com o bilhete";
 
     public BetAcceptanceService(
         OrquestradorDbContext db, IContaPort contas, IOddsIngestionPort odds, IRiskEvaluator risco,
         IWalletService carteira, TimeProvider relogio,
-        IOptions<AceiteOpcoes>? opcoes = null, IEsperaAceiteAoVivo? espera = null, ICriarApostaPort? criarAposta = null)
+        IOptions<AceiteOpcoes>? opcoes = null, IEsperaAceiteAoVivo? espera = null, ICriarApostaPort? criarAposta = null,
+        ITurbinadasPort? turbinadas = null)
     {
+        _turbinadas = turbinadas;
         _criarAposta = criarAposta;
         _atrasoAoVivo = TimeSpan.FromSeconds(Math.Max(0, (opcoes?.Value ?? new AceiteOpcoes()).AtrasoAceiteAoVivoSegundos));
         _espera = espera ?? new EsperaAceiteAoVivo();
@@ -98,6 +104,21 @@ public sealed class BetAcceptanceService : IBetAcceptanceService
         // 1) Conta: so a Bloqueada nao aposta.
         if (!_contas.PodeApostar(aposta.Cliente))
             return Recusar("conta bloqueada");
+
+        // Odds Turbinadas: so simples/multipla sem bloco, com EXATAMENTE as pernas da oferta.
+        Dictionary<SelectionId, PernaTurbinada>? turbo = null;
+        if (aposta.Turbinada is { } idTurbinada)
+        {
+            if (aposta.Tipo == BetType.CriarAposta || aposta.Selecoes.Any(s => s.BlocoSameGame is not null))
+                return Recusar(MotivoTurbinadaNaoConfere);
+            // Oferta que nao existe mais (um preco mexeu): "odd mudou", e o bilhete se atualiza com as odds vigentes.
+            if (_turbinadas?.Vigente(idTurbinada) is not { } oferta)
+                return Recusar("odd mudou");
+            if (aposta.Selecoes.Count != oferta.Pernas.Count
+                || !aposta.Selecoes.Select(s => s.SelectionId).ToHashSet().SetEquals(oferta.Pernas.Select(p => p.Selecao)))
+                return Recusar(MotivoTurbinadaNaoConfere);
+            turbo = oferta.Pernas.ToDictionary(p => p.Selecao);
+        }
 
         if (aposta.Tipo == BetType.CriarAposta)
             return ApostarCriarAposta(aposta, bilheteId);
@@ -141,16 +162,22 @@ public sealed class BetAcceptanceService : IBetAcceptanceService
                 return Recusar("jogo já começou");
 
             var preco = _odds.ObterPrecoAtual(s.SelectionId);
-            if (ChecarPreco(vinculo, preco, s.OddVista) is { } motivo)
+            // Turbinada: o preco vigente tem de ser o da oferta (odd e versao) e o cliente viu a odd TURBINADA; vale a
+            // turbinada (a casa nao re-cota para baixo).
+            var perna = turbo?.GetValueOrDefault(s.SelectionId);
+            if (ChecarPreco(vinculo, preco, perna?.OddOriginal ?? s.OddVista) is { } motivo)
                 return Recusar(motivo);
             if (preco is null)
                 return Recusar("seleção indisponível"); // ChecarPreco ja recusa; aqui so para o compilador
+            if (perna is not null && (preco.Version != perna.Versao || s.OddVista != perna.OddTurbinada))
+                return Recusar("odd mudou");
+            var odd = perna?.OddTurbinada ?? preco.Odd;
 
             // A odd e os ids que valem sao os da casa; os ids de jogo e mercado do cliente sao ignorados.
-            oddTotal *= preco.Odd;
-            oddsPorSelecao.Add(preco.Odd);
+            oddTotal *= odd;
+            oddsPorSelecao.Add(odd);
             var selecao = new BilheteSelecao(
-                vinculo.FixtureId.Value, vinculo.MarketId.Value, vinculo.SelectionId.Value, preco.Odd, preco.Version);
+                vinculo.FixtureId.Value, vinculo.MarketId.Value, vinculo.SelectionId.Value, odd, preco.Version);
             // O bilhete congela o que o cliente viu: se desenha sozinho depois, mesmo sem o jogo no book.
             selecao.RegistrarProbJustaAceite(preco!.ProbabilidadeJusta);
             selecao.Descrever(vinculo.Mandante, vinculo.Visitante, vinculo.Competicao, vinculo.NomeMercado, vinculo.RotuloSelecao,
@@ -170,7 +197,8 @@ public sealed class BetAcceptanceService : IBetAcceptanceService
                 if (!vinculo.AoVivo)
                     continue;
                 var s = aposta.Selecoes[i];
-                if (ChecarPreco(vinculo, _odds.ObterPrecoAtual(s.SelectionId), s.OddVista) is { } motivo)
+                var oddVista = turbo?.GetValueOrDefault(s.SelectionId)?.OddOriginal ?? s.OddVista;
+                if (ChecarPreco(vinculo, _odds.ObterPrecoAtual(s.SelectionId), oddVista) is { } motivo)
                     return Recusar(motivo);
             }
         }

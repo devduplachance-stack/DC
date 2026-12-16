@@ -32,11 +32,12 @@ public sealed class OddsApiIoFeedSource : IOddsFeedSource
     private readonly ILogger<OddsApiIoFeedSource> _log;
     private readonly ILogger _logAncoras;
     private readonly IPrecificador _precificador;
+    private readonly CoberturaModeloOddsApiIo? _cobertura;
     private readonly Dictionary<string, (ResolucaoLigas Ligas, DateTimeOffset Em)> _cacheLigas = new(StringComparer.OrdinalIgnoreCase);
 
     public OddsApiIoFeedSource(
         OddsApiIoClient cliente, IOptions<OddsApiIoOpcoes> opcoes, TimeProvider relogio, ILoggerFactory logs,
-        IPrecificador precificador, IOptions<FeedTenisOpcoes>? tenis = null)
+        IPrecificador precificador, IOptions<FeedTenisOpcoes>? tenis = null, CoberturaModeloOddsApiIo? cobertura = null)
     {
         _precificador = precificador;
         _cliente = cliente;
@@ -45,9 +46,13 @@ public sealed class OddsApiIoFeedSource : IOddsFeedSource
         _relogio = relogio;
         _log = logs.CreateLogger<OddsApiIoFeedSource>();
         _logAncoras = logs.CreateLogger(LogAncoras);
+        _cobertura = cobertura;
     }
 
     public string Nome => "odds-api-io";
+
+    /// <summary>Cada /odds/multi devolve o book atual inteiro do evento: o que nao veio parou de ser cotado.</summary>
+    public bool LoteCompletoPorJogo => true;
 
     /// <summary>Esportes da rodada: as chaves de Mercados; tenis so com Feed:Tenis:Habilitado.</summary>
     public IReadOnlyList<(string Sport, string Mercados)> EsportesDaRodada()
@@ -85,6 +90,7 @@ public sealed class OddsApiIoFeedSource : IOddsFeedSource
         var selecoes = new List<Selection>();
         var precos = new List<Price>();
         var ancoras = new List<AncoraMercado>();
+        var statusModelo = new List<StatusModeloJogo>();
         var orcamentoEsgotado = false;
         var esportes = EsportesDaRodada();
         var semLigas = 0;
@@ -142,6 +148,7 @@ public sealed class OddsApiIoFeedSource : IOddsFeedSource
             selecoes.AddRange(mapeado.Lote.Selecoes.Where(s => idsSelecoes.Contains(s.Id)));
             precos.AddRange(mapeado.Lote.Precos.Where(p => idsSelecoes.Contains(p.SelectionId)));
             ancoras.AddRange(mapeado.Ancoras.Where(a => idsMercados.Contains(a.Mercado)));
+            statusModelo.AddRange((mapeado.Modelo ?? []).Where(x => idsJogos.Contains(x.Jogo)));
 
             _log.LogInformation(
                 "odds-api.io: {Sport}: {Eventos} eventos nas ligas mapeadas, {ComOdds} com odds, {Ausentes} ausentes (X-Missing-Event-Ids), {Jogos} jogos, {Mercados} mercados",
@@ -160,6 +167,21 @@ public sealed class OddsApiIoFeedSource : IOddsFeedSource
             .Select(g => $"{ReferenciaSemVig.Rotulo(g.Key)}={g.Count()}");
         _log.LogInformation("odds-api.io: ancoras da referencia sem vig: {PorNivel} (hierarquia {Hierarquia})",
             string.Join(", ", porNivel), string.Join(" > ", niveis.Select(x => x.ToString().ToLowerInvariant())));
+
+        // Modelo de gols por evento: calibrou (N mercados) ou por que nao (sem 1x2 justo / sem linha .5).
+        foreach (var x in statusModelo)
+            if (x.Calibrou)
+                _log.LogInformation("odds-api.io: modelo {Jogo} ({Mandante} x {Visitante}) calibrou: {Mercados} mercados (tier {Tier})",
+                    x.Jogo.Value, x.Mandante, x.Visitante, x.Mercados, x.Tier);
+            else
+                _log.LogInformation("odds-api.io: modelo {Jogo} ({Mandante} x {Visitante}) nao calibrou: {Motivo}",
+                    x.Jogo.Value, x.Mandante, x.Visitante, x.Motivo);
+        if (statusModelo.Count > 0)
+        {
+            var c = _cobertura?.Registrar(statusModelo, agora) ?? new CoberturaModeloOddsApiIo().Registrar(statusModelo, agora);
+            _log.LogInformation("odds-api.io: modelo de gols em {ComModelo}/{Jogos} jogos de futebol pre-jogo ({SemUmXDois} sem 1x2 justo, {SemLinha} sem linha .5)",
+                c.ComModelo, c.JogosFutebolPreJogo, c.SemUmXDois, c.SemLinhaMeia);
+        }
 
         LogarOrcamento(_cliente.Requisicoes - inicioRequisicoes);
         return new LoteOdds(jogos, mercados, selecoes, precos);

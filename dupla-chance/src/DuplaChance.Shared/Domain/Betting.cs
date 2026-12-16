@@ -20,7 +20,8 @@ public sealed record BetSlipInput(
     IReadOnlyList<BetSelectionInput> Selecoes,
     Money Valor,
     string RequestId,
-    decimal? OddCombinadaVista = null); // aditivo: Criar Aposta (odd combinada que o cliente viu)
+    decimal? OddCombinadaVista = null, // aditivo: Criar Aposta (odd combinada que o cliente viu)
+    string? Turbinada = null);         // aditivo: id da oferta "Odds Turbinadas" (a casa honra a odd turbinada se a oferta segue vigente)
 
 public enum PlacementStatus { Aceita, Recusada, EnviadaParaDescarrego }
 

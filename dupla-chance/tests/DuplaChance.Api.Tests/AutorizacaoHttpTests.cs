@@ -109,6 +109,19 @@ public sealed class AutorizacaoHttpTests
     }
 
     [Fact]
+    public async Task Vitrine_e_publica_com_whitelist_ordenada_e_turbinadas()
+    {
+        var r = await _api.Http().GetAsync("/api/vitrine");
+
+        r.StatusCode.Should().Be(HttpStatusCode.OK);
+        var corpo = await ApiFixture.LerAsync(r);
+        var ligas = corpo.GetProperty("ligasPrincipais").EnumerateArray().Select(l => l.GetString()).ToList();
+        ligas.Should().StartWith("soccer_epl", "a whitelist padrao comeca pela Premier League");
+        foreach (var t in corpo.GetProperty("turbinadas").EnumerateArray())
+            t.GetProperty("oddTurbinada").GetDecimal().Should().BeGreaterThan(t.GetProperty("oddOriginal").GetDecimal());
+    }
+
+    [Fact]
     public async Task Precos_trazem_os_metadados_do_jogo_para_agrupar_por_liga()
     {
         var jogos = (await ApiFixture.LerAsync(await _api.Http().GetAsync("/api/ingestao/precos"))).EnumerateArray().ToList();

@@ -200,16 +200,52 @@ public sealed class OddsApiIoTests
         a.DesvioNativa.Should().Be(Enumerable.Range(0, 3).Max(i => Math.Abs(dc[i] - nativa[i])));
     }
 
-    // Sem 1x2, a DC nativa e o fallback (de-vig proporcional, alvo 2).
+    // b3: sem 1x2 valido, mas com DC nativa, o 1x2 sai da DC pela identidade (casa = 1 - X2, empate = 1X + X2 - 1,
+    // fora = 1 - 1X), como VAREJO; 1x2 + DC (+ empate anula) saem juntos. A DC nunca sai sozinha.
     [Fact]
-    public void Sem_1x2_a_DC_nativa_e_o_fallback()
+    public void Sem_1x2_o_1x2_e_reconstruido_da_DC_nativa_como_varejo_e_a_DC_nunca_sai_sozinha()
     {
         var semMl = Futebol().Replace("\"name\": \"ML\"", "\"name\": \"Outro\"");
         var r = OddsApiIoMapeador.MontarLote([(Evento(semMl), Epl)], Ctx());
-        var nativa = ReferenciaSemVig.DeVig([1.30m, 1.36m, 1.72m], 2m);
-        Odd(r.Lote, "oi-61300001:dupla_chance:x2").Should().Be(Precificador.OddComMargem(nativa[2], 0.08m));
-        r.Ancoras.Single(x => x.Tipo == "dupla_chance").DerivadaDe1x2.Should().BeFalse();
-        r.Lote.Mercados.Should().NotContain(m => m.Tipo == "empate_anula");
+        var dc = ReferenciaSemVig.DeVig([1.30m, 1.36m, 1.72m], 2m); // [1X, 12, X2]
+
+        decimal J(string sel) => r.Lote.Precos.Single(p => p.SelectionId.Value == $"oi-61300001:{sel}").ProbabilidadeJusta!.Value;
+        J("1x2:casa").Should().BeApproximately(1m - dc[2], 0.000002m);
+        J("1x2:empate").Should().BeApproximately(dc[0] + dc[2] - 1m, 0.000002m);
+        J("1x2:fora").Should().BeApproximately(1m - dc[0], 0.000002m);
+        (J("1x2:casa") + J("1x2:empate") + J("1x2:fora")).Should().BeApproximately(1m, 0.000002m);
+        // A DC publicada (derivada do 1x2 reconstruido) e a nativa: a identidade fecha nos dois sentidos.
+        J("dupla_chance:1x").Should().BeApproximately(dc[0], 0.000002m);
+        J("dupla_chance:12").Should().BeApproximately(dc[1], 0.000002m);
+        J("dupla_chance:x2").Should().BeApproximately(dc[2], 0.000002m);
+
+        var a1x2 = r.Ancoras.Single(x => x.Tipo == "1x2");
+        a1x2.Tier.Should().Be(TierAncora.Varejo);
+        a1x2.ReconstruidoDaDc.Should().BeTrue();
+        a1x2.Fonte.Should().EndWith("reconstruido da dupla chance");
+        r.Ancoras.Single(x => x.Tipo == "dupla_chance").Tier.Should().Be(TierAncora.Varejo);
+        r.Lote.Mercados.Select(m => m.Tipo).Should().Contain(["1x2", "dupla_chance", "empate_anula"]);
+        // Modelo calibrado nele herda varejo.
+        r.Ancoras.Where(x => x.DoModelo).Should().NotBeEmpty().And.OnlyContain(x => x.Tier == TierAncora.Varejo);
+    }
+
+    [Fact]
+    public void DC_nativa_incoerente_sem_1x2_nem_1x2_nem_DC_saem()
+    {
+        // 1X 2.50 / 12 1.05 / X2 2.50: de-vigada, empate = 1X + X2 - 1 < 0 -> nada.
+        var ruim = Futebol().Replace("\"name\": \"ML\"", "\"name\": \"Outro\"")
+            .Replace("{\"home\": \"1.30\", \"draw\": \"1.36\", \"away\": \"1.72\"}", "{\"home\": \"2.50\", \"draw\": \"1.05\", \"away\": \"2.50\"}");
+        var r = OddsApiIoMapeador.MontarLote([(Evento(ruim), Epl)], Ctx());
+        r.Lote.Mercados.Should().NotContain(m => m.Tipo == "dupla_chance" || m.Tipo == "1x2");
+    }
+
+    [Fact]
+    public void Identidade_1x2_DC_fecha_nos_dois_sentidos()
+    {
+        var x = new Referencia(NivelReferencia.Unica, ["Bet365"], [0.47m, 0.27m, 0.26m], null);
+        var volta = OddsApiIoMapeador.UmXDoisDaDuplaChance(OddsApiIoMapeador.DuplaChanceDe1x2(x))!;
+        volta.Probabilidades.Should().Equal(0.47m, 0.27m, 0.26m);
+        volta.Tier.Should().Be(TierAncora.Varejo);
     }
 
     [Fact]
@@ -355,20 +391,41 @@ public sealed class OddsApiIoTests
 
     // ---------- casa down / odd velha ----------
 
+    // b1: no pre-jogo o updatedAt e a hora da ULTIMA MUDANCA de preco, nao uma confirmacao. Mercado estavel ha horas/dias
+    // continua sendo o preco da casa: a presenca na resposta basta (sem teto por padrao).
     [Fact]
-    public void Odd_velha_nunca_vira_preco_e_cai_para_a_proxima_fonte()
+    public void Pre_jogo_mercado_com_updatedAt_de_horas_ou_dias_e_mantido()
     {
-        var r = OddsApiIoMapeador.MontarLote([(Evento(Futebol(atualizadoBetfair: Velha)), Epl)], Ctx());
-        r.Ancoras.Single(a => a.Tipo == "1x2").Fonte.Should().Be("varejo(Bet365)");
-        r.Ancoras.Single(a => a.Tipo == "ambas_marcam").Fonte.Should().Be("varejo(Bet365)");
+        var dias = Agora.AddDays(-9).ToString("O");
+        var r = OddsApiIoMapeador.MontarLote([(Evento(Futebol(dias, dias)), Epl)], Ctx());
+        r.Lote.Jogos.Should().ContainSingle();
+        r.Ancoras.Select(a => a.Tipo).Should().Contain(["1x2", "ambas_marcam", "dupla_chance"]);
+        r.Ancoras.Single(a => a.Tipo == "1x2").Fonte.Should().Be("exchange(Betfair Exchange)");
     }
 
     [Fact]
-    public void Todas_as_odds_velhas_o_jogo_nao_entra()
+    public void Pre_jogo_com_teto_configurado_a_odd_velha_cai_para_a_proxima_fonte()
     {
-        var r = OddsApiIoMapeador.MontarLote([(Evento(Futebol(Velha, Velha)), Epl)], Ctx());
-        r.Lote.Jogos.Should().BeEmpty();
-        r.Lote.Precos.Should().BeEmpty();
+        var r = OddsApiIoMapeador.MontarLote([(Evento(Futebol(atualizadoBetfair: Velha)), Epl)], Ctx(o => o.MaxIdadeOddPreJogoMinutos = 60));
+        r.Ancoras.Single(a => a.Tipo == "1x2").Fonte.Should().Be("varejo(Bet365)");
+        r.Ancoras.Single(a => a.Tipo == "ambas_marcam").Fonte.Should().Be("varejo(Bet365)");
+
+        var nada = OddsApiIoMapeador.MontarLote([(Evento(Futebol(Velha, Velha)), Epl)], Ctx(o => o.MaxIdadeOddPreJogoMinutos = 60));
+        nada.Lote.Jogos.Should().BeEmpty();
+        nada.Lote.Precos.Should().BeEmpty();
+    }
+
+    [Fact]
+    public void Ao_vivo_o_corte_curto_continua_descartando()
+    {
+        var o = new OddsApiIoOpcoes { ApiKey = Chave };
+        var ctx = new ContextoMapeamento(Agora, o, o.Referencia.Niveis(), new HashSet<string>(), NovoPrecificador());
+        OddsApiIoMapeador.Recente(Agora.AddSeconds(-60), ctx, aoVivo: true).Should().BeTrue();
+        OddsApiIoMapeador.Recente(Agora.AddSeconds(-(o.MaxIdadeOddAoVivoSegundos + 1)), ctx, aoVivo: true).Should().BeFalse();
+        OddsApiIoMapeador.Recente(null, ctx, aoVivo: true).Should().BeFalse();
+        // Pre-jogo, sem teto: dias de idade (e ate sem updatedAt) valem.
+        OddsApiIoMapeador.Recente(Agora.AddDays(-9), ctx).Should().BeTrue();
+        OddsApiIoMapeador.Recente(null, ctx).Should().BeTrue();
     }
 
     [Fact]
@@ -415,10 +472,13 @@ public sealed class OddsApiIoTests
         multi.Should().HaveCount(3);
         multi.Select(p => Param(p.Query, "eventIds")!.Split(',').Length).Should().Equal(10, 10, 3);
         Param(multi[0].Query, "bookmakers").Should().Be("Bet365,Betfair Exchange");
+        Param(multi[0].Query, "includeOrderBook").Should().Be("true", "b2: volume casado do Betfair para o gate de liquidez");
         Param(multi[0].Query, "markets").Should().Be("ML,Double Chance,Both Teams To Score,Totals,Spread,European Handicap,"
             + "Corners Totals,Corners Spread,Bookings Totals,Bookings Spread,ML HT,Totals HT,ML 2H,Totals 2H,Both Teams To Score HT,Half Time / Full Time", "cauda longa entra com LiquidacaoExterna (padrao)");
         lote.Jogos.Should().HaveCount(22, "o ausente (X-Missing-Event-Ids) nao volta");
         api.Logs.Mensagens.Should().Contain(m => m.Contains("1 ausentes"));
+        api.Logs.Mensagens.Should().Contain(m => m.Contains("modelo de gols em "), "a: cobertura do modelo por ciclo")
+            .And.Contain(m => m.Contains(") calibrou: ") || m.Contains(") nao calibrou: "), "a: status do modelo por evento");
         cliente.CotaAtual!.Restante.Should().Be(4900);
         cliente.CotaAtual.Limite.Should().Be(5000);
         // So o futebol: a liga de outro esporte/fora do catalogo nao gera /odds.

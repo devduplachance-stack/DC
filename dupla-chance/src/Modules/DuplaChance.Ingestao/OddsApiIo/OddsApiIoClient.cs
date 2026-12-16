@@ -104,6 +104,9 @@ public sealed class OddsApiIoClient
         var query = $"eventIds={string.Join(',', eventIds.Select(i => i.ToString(CultureInfo.InvariantCulture)))}" +
                     $"&bookmakers={Uri.EscapeDataString(string.Join(',', casas))}" +
                     (string.IsNullOrWhiteSpace(mercados) ? "" : $"&markets={Uri.EscapeDataString(mercados)}") +
+                    // Volume casado do Betfair (orderBook.marketMatched): sem ele o gate de liquidez trata o exchange como
+                    // iliquido e o pre-jogo nunca tem ancora sharp. (O WS ao vivo ja pede o mesmo.)
+                    "&includeOrderBook=true" +
                     (includeSeq ? "&includeSeq=true" : "");
         var eventos = await GetAsync<List<OiEventoOdds>>("odds/multi", query, comChave: true, ct, h =>
         {
