@@ -144,6 +144,12 @@ public enum StatusEncerramento { Encerrado = 1, Cancelado = 2, Abandonado = 3, D
 /// sao os COMPLETOS ate a desistencia e o placar, os games jogados ate ali. Null nos demais. (Acrescimo.)
 /// </param>
 /// <param name="EncerradoEm">Quando o jogo terminou, se a fonte informar.</param>
+/// <param name="IntervaloCasa">
+/// Futebol: gols do mandante no 1o tempo (placar do intervalo), se a fonte informar; com ele, os mercados de tempo liquidam
+/// pelo placar de cada periodo (2o tempo = final - intervalo). Null = sem intervalo: mercado de tempo vai a liquidacao
+/// externa ou ao gerente. (Acrescimo.)
+/// </param>
+/// <param name="IntervaloFora">Futebol: gols do visitante no 1o tempo. Null sem intervalo. (Acrescimo.)</param>
 public sealed record JogoEncerrado(
     FixtureId JogoId,
     int PlacarCasa,
@@ -153,7 +159,9 @@ public sealed record JogoEncerrado(
     DateTimeOffset? EncerradoEm = null,
     int? SetsCasa = null,
     int? SetsFora = null,
-    string? VencedorDesistencia = null);
+    string? VencedorDesistencia = null,
+    int? IntervaloCasa = null,
+    int? IntervaloFora = null);
 
 /// <summary>
 /// Fonte de resultados (fim de jogo), implementada pela Ingestao: hoje o encerrador do simulador ao

@@ -171,6 +171,14 @@ public static class ModeloGols
     /// <summary>Margem de vitoria: casa por 1, 2, 3+; empate; fora por 1, 2, 3+.</summary>
     public static readonly string[] OpcoesMargemVitoria = ["casa-1", "casa-2", "casa-3+", "empate", "fora-1", "fora-2", "fora-3+"];
 
+    /// <summary>
+    /// ADITIVO: 1x2 + total combinado ("resultado_total_{L}", L .5), opcoes "{casa|empate|fora}_{mais|menos}" (6 vias).
+    /// Decidido pelo placar final; preco pela distribuicao conjunta do modelo (nunca o produto das duas probabilidades).
+    /// </summary>
+    public const string PrefixoResultadoTotal = "resultado_total_";
+
+    public static readonly string[] OpcoesResultadoTotal = ["casa_mais", "casa_menos", "empate_mais", "empate_menos", "fora_mais", "fora_menos"];
+
     /// <summary>Placar exato publicado como mercado: grade 0..MaxPlacarGrade x 0..MaxPlacarGrade + "outro" (algum lado acima).</summary>
     public const int MaxPlacarGrade = 4;
     public const string OpcaoPlacarOutro = "outro";
@@ -186,7 +194,8 @@ public static class ModeloGols
     /// <item>"margem_vitoria" casa-1/casa-2/casa-3+/empate/fora-1/fora-2/fora-3+;</item>
     /// <item>"times_marcam" ambos/so_casa/so_fora/nenhum;</item>
     /// <item>"hcp_europeu_{L}" casa/empate/fora (3 vias, L inteira do mandante: casa + L contra fora);</item>
-    /// <item>"placar_exato" "{i}-{j}" ou "outro" (algum lado acima de MaxPlacarGrade).</item>
+    /// <item>"placar_exato" "{i}-{j}" ou "outro" (algum lado acima de MaxPlacarGrade);</item>
+    /// <item>"resultado_total_{L}" casa_mais/casa_menos/empate_mais/empate_menos/fora_mais/fora_menos (1x2 + total, L .5).</item>
     /// </list>
     /// </summary>
     public static DesfechoPerna? DesfechoMercado(string tipo, string opcao, int casa, int fora)
@@ -198,6 +207,16 @@ public static class ModeloGols
             if (LinhaMeia(tipo["total_casa_".Length..]) is not { } l) return null;
             var margem = (tipo[6] == 'c' ? casa : fora) - l;
             return opcao switch { "mais" => PorMargem(margem), "menos" => PorMargem(-margem), _ => null };
+        }
+        if (tipo.StartsWith(PrefixoResultadoTotal, StringComparison.Ordinal))
+        {
+            // 1x2 + total combinado (so linha .5: sem push): "casa_mais" = mandante vence E mais de L gols.
+            if (LinhaMeia(tipo[PrefixoResultadoTotal.Length..]) is not { } l || l == Math.Floor(l)) return null;
+            var partes = opcao.Split('_');
+            if (partes.Length != 2) return null;
+            bool? resultado = partes[0] switch { "casa" => casa > fora, "empate" => casa == fora, "fora" => fora > casa, _ => null };
+            bool? linha = partes[1] switch { "mais" => total > l, "menos" => total < l, _ => null };
+            return resultado is { } r && linha is { } t ? De(r && t) : null;
         }
         if (tipo.StartsWith("hcp_europeu_", StringComparison.Ordinal))
         {

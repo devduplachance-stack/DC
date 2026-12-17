@@ -198,7 +198,9 @@ public sealed class MercadosModeloTests
     {
         var r = Montar(Jogo());
         var doModelo = r.Ancoras.Where(a => a.DoModelo || a.DerivadaDe1x2).Select(a => a.Mercado).ToHashSet();
-        var mercados = r.Lote.Mercados.Where(m => doModelo.Contains(m.Id) && m.Tipo is not ("primeiro_marcar" or "ultimo_marcar")).ToList();
+        // Os de tempo liquidam pelo placar de cada periodo (MercadosTempoModeloTests); aqui so os do placar final.
+        var mercados = r.Lote.Mercados.Where(m => doModelo.Contains(m.Id) && m.Tipo is not ("primeiro_marcar" or "ultimo_marcar")
+            && !ModeloTempos.Coberta(m.Tipo, r.Lote.Selecoes.First(s => s.MarketId == m.Id).Id.Value[(m.Id.Value.Length + 1)..])).ToList();
         mercados.Should().HaveCountGreaterThan(10);
         var av = new AvaliadorPorPlacar();
         for (var c = 0; c <= 7; c++)
@@ -307,9 +309,15 @@ public sealed class MercadosModeloTests
         porta.Pedido(new SelecaoGradeExterna("3", "oi-77", "primeiro_tempo_1x2", "empate"))
             .Should().BeEquivalentTo(new OiSelecaoGrade("3", 77, "ML HT", "draw"));
 
+        // Sem grade: o que o placar por periodo nao decide sempre (intervalo/final cotado pelo feed, 1o a marcar) sai; os de
+        // tempo DO MODELO ficam (liquidam pelo intervalo + final).
         var sem = Montar(Jogo(), o => o.LiquidacaoExterna = false);
-        sem.Lote.Mercados.Should().NotContain(m => m.Tipo.StartsWith("primeiro_tempo_", StringComparison.Ordinal)
-            || m.Tipo == "intervalo_final" || m.Tipo == "primeiro_marcar");
+        sem.Lote.Mercados.Should().NotContain(m => m.Tipo == "intervalo_final" || m.Tipo == "primeiro_marcar"
+            || m.Tipo == ModeloTempos.TipoPrimeiroMarcarPrimeiroTempo);
+        sem.Lote.Mercados.Should().Contain(m => m.Tipo == "primeiro_tempo_1x2");
+        var semModeloTempo = Montar(Jogo(), o => { o.LiquidacaoExterna = false; o.MercadosTempoModelo = false; });
+        semModeloTempo.Lote.Mercados.Should().NotContain(m => m.Tipo.StartsWith("primeiro_tempo_", StringComparison.Ordinal)
+            || m.Tipo.StartsWith("tempos_", StringComparison.Ordinal));
         sem.Lote.Mercados.Should().Contain(m => m.Tipo == "placar_exato", "placar exato liquida pelo placar");
     }
 

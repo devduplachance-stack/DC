@@ -184,6 +184,7 @@ public static class OddsApiIoMapeador
     {
         string m = jogo.Mandante, v = jogo.Visitante;
         var ancorasAntes = ancoras.Count;
+        var tiposPublicados = new HashSet<string>(StringComparer.Ordinal);
         var esporte = Esportes.DoJogo(jogo);
         var semEmpate = Esportes.SemEmpate(esporte);
         var tenis = esporte == Esportes.Tenis;
@@ -223,6 +224,7 @@ public static class OddsApiIoMapeador
         void Publicar(string tipo, string nome, Opcao[] opcoes, Referencia r, bool derivada = false, bool doModelo = false, decimal? desvio = null,
             bool daDc = false)
         {
+            if (!tiposPublicados.Add(tipo)) return; // um tipo so por jogo (o 1o que publicou vence)
             var mercadoId = new MarketId($"{jogo.Id.Value}:{tipo}");
             var asOf = r.AtualizadoEm ?? ctx.Agora;
             var familia = FamiliasMercado.DoTipo(tipo, esporte);
@@ -344,7 +346,11 @@ public static class OddsApiIoMapeador
                     [new("casa", $"{m} ({lm})", "home"), new("empate", $"Empate ({lm})", "draw"), new("fora", $"{v} ({LinhaInteira(-linha)})", "away")], grupo);
             }
 
-            if (modelo is not null) PublicarModelo(r1x2!, modelo);
+            if (modelo is not null)
+            {
+                PublicarModelo(r1x2!, modelo);
+                if (o.MercadosTempoModelo) PublicarTempos(r1x2!, modelo);
+            }
         }
 
         // Observabilidade: por jogo de futebol pre-jogo, se o modelo calibrou (e quantos mercados emitiu) ou por que nao.
@@ -395,6 +401,99 @@ public static class OddsApiIoMapeador
                 Opcao[] op3 = [new("casa", m, ""), new("nenhum", "Nenhum gol", ""), new("fora", v, "")];
                 Publicar("primeiro_marcar", "Primeiro time a marcar", op3, ref3, doModelo: true);
                 Publicar("ultimo_marcar", "Último time a marcar", op3, ref3, doModelo: true);
+            }
+        }
+
+        // Mercados de tempo e combinados pelo modelo (futebol pre-jogo): o modelo do jogo dividido em 1o/2o tempo, com a
+        // fracao do 1o tempo calibrada nas linhas de "Totals HT" do feed (sem elas, ModeloTempos.FracaoPadrao). Liquidados
+        // pelo placar de cada periodo (intervalo + final; ModeloTempos.Desfecho, a mesma funcao do preco). Os tipos que o
+        // feed tambem cota (1x2 e total de cada tempo, ambas marcam no 1o tempo) usam o feed quando a referencia e sharp
+        // (exchange liquido ou mediana); com uma casa so, o modelo. Ancora/tier = os do 1x2; margem da familia Tempo.
+        void PublicarTempos(Referencia r, ParametrosModeloGols p)
+        {
+            var totaisHt = TodasAsLinhas(DasCasas(MercadoTotalsHT), opTotal("x"), ctx).Where(t => EMeia(t.Linha)).ToList();
+            var totais2t = TodasAsLinhas(DasCasas(MercadoTotals2H), opTotal("x"), ctx).Where(t => EMeia(t.Linha)).ToList();
+            var tempos = ModeloTemposDoJogo(p, totaisHt, o.FracaoGolsPrimeiroTempo);
+            var mt = ModeloTempos.Matrizes(tempos);
+            var matriz = ModeloGols.Matriz(p);
+
+            Referencia DoTempo(string tipo, Opcao[] ops) => r with
+            {
+                Probabilidades = ops.Select(op => Math.Round((decimal)(ModeloTempos.Probabilidade(mt, tipo, op.Id) ?? 0), 9)).ToList(),
+            };
+            void Pub(string tipo, string nome, Opcao[] ops) => Publicar(tipo, nome, ops, DoTempo(tipo, ops), doModelo: true);
+            // Feed sharp vence; senao o modelo.
+            void PubOuFeed(string tipo, string nome, Opcao[] ops, Referencia? feed)
+            {
+                if (feed is not null && feed.Nivel != NivelReferencia.Unica) Publicar(tipo, nome, ops, feed);
+                else Pub(tipo, nome, ops);
+            }
+            Opcao[] SimNao() => [new("sim", "Sim", "yes"), new("nao", "Não", "no")];
+            Opcao[] Op1x2() => [new("casa", m, "home"), new("empate", "Empate", "draw"), new("fora", v, "away")];
+            Opcao[] MaisMenos(string l) => [new("mais", $"Mais de {l}", "over"), new("menos", $"Menos de {l}", "under")];
+            var linhasTempo = OddsApiIoOpcoes.ListaDeLinhas(o.LinhasTotaisTempo).Where(EMeia).Where(x => x > 0).Order().ToList();
+
+            // 1o tempo
+            PubOuFeed("primeiro_tempo_1x2", "Resultado do 1º tempo", Op1x2(), Referenciar(Op1x2(), Primeira(MercadoMLHT)));
+            Pub("primeiro_tempo_dupla_chance", "Dupla chance do 1º tempo",
+                [new("1x", $"{m} ou empate", ""), new("12", $"{m} ou {v}", ""), new("x2", $"Empate ou {v}", "")]);
+            PubOuFeed("primeiro_tempo_ambas_marcam", "Ambas marcam no 1º tempo", SimNao(), Referenciar(SimNao(), Primeira(MercadoBttsHT)));
+            foreach (var linha in linhasTempo)
+            {
+                var l = Linha(linha);
+                PubOuFeed($"primeiro_tempo_total_{l}", $"Total de gols do 1º tempo {l}", MaisMenos(l),
+                    totaisHt.FirstOrDefault(t => t.Linha == linha).Ref);
+            }
+            foreach (var linha in OddsApiIoOpcoes.ListaDeLinhas(o.LinhasTotalTimeTempo).Where(EMeia).Where(x => x > 0).Order())
+            {
+                var l = Linha(linha);
+                Pub($"primeiro_tempo_total_casa_{l}", $"Total de gols {m} no 1º tempo {l}", MaisMenos(l));
+                Pub($"primeiro_tempo_total_fora_{l}", $"Total de gols {v} no 1º tempo {l}", MaisMenos(l));
+            }
+            Pub("primeiro_tempo_par_impar", "Gols do 1º tempo par ou ímpar", [new("par", "Par", ""), new("impar", "Ímpar", "")]);
+            // 1o a marcar no 1o tempo: com os dois marcando no 1o tempo a ordem decide (o grade nao tem esse mercado):
+            // so com LiquidacaoExterna, como o 1o/ultimo a marcar do jogo (o resto vai ao gerente).
+            if (o.LiquidacaoExterna)
+                Pub(ModeloTempos.TipoPrimeiroMarcarPrimeiroTempo, "Primeiro time a marcar no 1º tempo",
+                    [new("casa", m, ""), new("nenhum", "Nenhum gol no 1º tempo", ""), new("fora", v, "")]);
+
+            // 2o tempo
+            PubOuFeed("segundo_tempo_1x2", "Resultado do 2º tempo", Op1x2(), Referenciar(Op1x2(), Primeira(MercadoML2H)));
+            foreach (var linha in linhasTempo)
+            {
+                var l = Linha(linha);
+                PubOuFeed($"segundo_tempo_total_{l}", $"Total de gols do 2º tempo {l}", MaisMenos(l),
+                    totais2t.FirstOrDefault(t => t.Linha == linha).Ref);
+            }
+            Pub("segundo_tempo_par_impar", "Gols do 2º tempo par ou ímpar", [new("par", "Par", ""), new("impar", "Ímpar", "")]);
+
+            // Os dois tempos
+            Pub("tempos_gol_em_ambos", "Gol nos dois tempos (mais de 0,5 em cada)", SimNao());
+            Pub("tempos_casa_marca_ambos", $"{m} marca nos dois tempos", SimNao());
+            Pub("tempos_fora_marca_ambos", $"{v} marca nos dois tempos", SimNao());
+            foreach (var linha in OddsApiIoOpcoes.ListaDeLinhas(o.LinhasMenosAmbosTempos).Where(EMeia).Where(x => x > 0).Order())
+            {
+                var l = Linha(linha);
+                Pub($"tempos_menos_{l}_ambos", $"Menos de {l} gols em cada tempo", SimNao());
+            }
+            Pub("tempos_mais_gols", "Tempo com mais gols",
+                [new("primeiro", "1º tempo", ""), new("segundo", "2º tempo", ""), new("igual", "Igual", "")]);
+
+            // 1x2 + total combinado: da distribuicao conjunta do placar final (nunca o produto das probabilidades).
+            foreach (var linha in OddsApiIoOpcoes.ListaDeLinhas(o.LinhasResultadoTotal).Where(EMeia).Where(x => x > 0).Order())
+            {
+                var l = Linha(linha);
+                var tipo = $"{ModeloGols.PrefixoResultadoTotal}{l}";
+                Opcao[] ops = [.. ModeloGols.OpcoesResultadoTotal.Select(op =>
+                {
+                    var (res, lado) = (op[..op.IndexOf('_')], op[(op.IndexOf('_') + 1)..]);
+                    var quem = res switch { "casa" => m, "fora" => v, _ => "Empate" };
+                    return new Opcao(op, $"{quem} & {(lado == "mais" ? "Mais" : "Menos")} de {l}", "");
+                })];
+                Publicar(tipo, $"Resultado + total de gols {l}", ops, r with
+                {
+                    Probabilidades = ops.Select(op => Math.Round((decimal)(ModeloGols.ProbabilidadeMercado(matriz, tipo, op.Id) ?? 0), 9)).ToList(),
+                }, doModelo: true);
             }
         }
 
@@ -560,6 +659,22 @@ public static class OddsApiIoMapeador
         var chave = $"{jogo.Value}|{string.Join("|", p.Select(x => Math.Round(x, 6)))}|{string.Join("|", linhas.Select(l => $"{l.Linha}:{Math.Round(l.PMais, 6)}"))}";
         if (Calibrados.Count > 20000) Calibrados.Clear();
         return Calibrados.GetOrAdd(chave, _ => CalibracaoModeloGols.Calibrar((double)p[0], (double)p[1], (double)p[2], linhas));
+    }
+
+    /// <summary>
+    /// Divisao do modelo do jogo em tempos: fracao do 1o tempo calibrada nas linhas .5 de total do 1o tempo do feed (peso 1
+    /// na mais equilibrada, 0.5 nas outras; as de referencia sharp, se houver alguma). Sem linha: a fracao padrao configurada.
+    /// </summary>
+    public static ParametrosModeloTempos ModeloTemposDoJogo(ParametrosModeloGols jogo, IReadOnlyList<(decimal Linha, Referencia Ref)> totaisPrimeiroTempo,
+        double fracaoPadrao = ModeloTempos.FracaoPadrao)
+    {
+        var meias = totaisPrimeiroTempo.Where(t => EMeia(t.Linha)).ToList();
+        if (meias.Any(t => t.Ref.Nivel != NivelReferencia.Unica)) meias = meias.Where(t => t.Ref.Nivel != NivelReferencia.Unica).ToList();
+        var principal = meias.OrderBy(t => Math.Abs(t.Ref.Probabilidades[0] - 0.5m)).Select(t => (decimal?)t.Linha).FirstOrDefault();
+        var linhas = meias.Select(t => new ModeloTempos.LinhaTotalTempo((double)t.Linha, (double)t.Ref.Probabilidades[0], t.Linha == principal ? 1.0 : 0.5)).ToList();
+        var (fracao, calibrou) = ModeloTempos.CalibrarFracao(jogo, linhas);
+        if (!calibrou) fracao = Math.Clamp(fracaoPadrao, ModeloTempos.FracaoMinima, ModeloTempos.FracaoMaxima);
+        return new ParametrosModeloTempos(jogo, fracao);
     }
 
     /// <summary>

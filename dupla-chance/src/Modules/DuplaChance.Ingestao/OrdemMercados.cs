@@ -19,8 +19,9 @@ public static class OrdemMercados
         ("placar_exato", true, 20), ("margem_vitoria", true, 21), ("total_casa_", false, 22), ("total_fora_", false, 22),
         ("times_marcam", true, 23), ("sem_sofrer_", false, 24), ("gols_exatos", true, 25), ("faixa_gols", true, 26),
         ("par_impar", true, 27), ("primeiro_marcar", true, 28), ("ultimo_marcar", true, 28),
+        ("resultado_total_", false, 29),
         // 3o grupo: tempo, escanteios, cartoes
-        ("primeiro_tempo_", false, 60), ("segundo_tempo_", false, 61), ("intervalo_final", true, 62),
+        ("primeiro_tempo_", false, 60), ("segundo_tempo_", false, 61), ("tempos_", false, 62), ("intervalo_final", true, 63),
         ("escanteios_", false, 70), ("cartoes_", false, 71),
     ];
 

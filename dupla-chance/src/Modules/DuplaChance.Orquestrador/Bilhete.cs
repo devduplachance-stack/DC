@@ -409,8 +409,11 @@ public sealed class ResultadoJogo
 
     public ResultadoJogo(string jogoId, int placarCasa, int placarFora, StatusEncerramento status,
         IEnumerable<string>? mercadosAnulados, DateTimeOffset encerradoEm, DateTimeOffset registradoEm,
-        int? setsCasa = null, int? setsFora = null, string? vencedorDesistencia = null)
+        int? setsCasa = null, int? setsFora = null, string? vencedorDesistencia = null,
+        int? intervaloCasa = null, int? intervaloFora = null)
     {
+        IntervaloCasa = intervaloCasa;
+        IntervaloFora = intervaloFora;
         VencedorDesistencia = vencedorDesistencia;
         SetsCasa = setsCasa;
         SetsFora = setsFora;
@@ -431,6 +434,9 @@ public sealed class ResultadoJogo
     public int? SetsFora { get; private set; }
     /// <summary>Tenis, Status Desistencia: quem avanca ("casa"/"fora"). Null nos demais.</summary>
     public string? VencedorDesistencia { get; private set; }
+    /// <summary>Futebol: gols de cada time no 1o tempo (mercados de tempo). Null sem intervalo na fonte.</summary>
+    public int? IntervaloCasa { get; private set; }
+    public int? IntervaloFora { get; private set; }
     public StatusEncerramento Status { get; private set; }
     /// <summary>Mercados anulados pela fonte, um por linha (null = nenhum).</summary>
     public string? MercadosAnulados { get; private set; }

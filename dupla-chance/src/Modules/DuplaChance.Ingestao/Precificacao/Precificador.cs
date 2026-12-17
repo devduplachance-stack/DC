@@ -177,10 +177,11 @@ public static class FamiliasMercado
         if (tipo == "placar_exato") return FamiliaMercado.PlacarExato;
         if (tipo.StartsWith("hcp_europeu_", StringComparison.Ordinal)) return FamiliaMercado.HandicapEuropeu;
         if (tipo.StartsWith("primeiro_tempo_", StringComparison.Ordinal) || tipo.StartsWith("segundo_tempo_", StringComparison.Ordinal)
-            || tipo == "intervalo_final") return FamiliaMercado.Tempo;
+            || tipo == "intervalo_final" || tipo.StartsWith("tempos_", StringComparison.Ordinal)) return FamiliaMercado.Tempo;
         if (tipo.StartsWith("total_casa_", StringComparison.Ordinal) || tipo.StartsWith("total_fora_", StringComparison.Ordinal)
             || tipo is "sem_sofrer_casa" or "sem_sofrer_fora" or "par_impar" or "gols_exatos" or "faixa_gols" or "margem_vitoria"
-                or "times_marcam" or "primeiro_marcar" or "ultimo_marcar") return FamiliaMercado.GolsDerivados;
+                or "times_marcam" or "primeiro_marcar" or "ultimo_marcar"
+            || tipo.StartsWith("resultado_total_", StringComparison.Ordinal)) return FamiliaMercado.GolsDerivados;
         if (tipo == "ambas_marcam") return FamiliaMercado.AmbasMarcam;
         if (tipo is "vencedor" or "vencedor_partida") return FamiliaMercado.Vencedor2Vias;
         if (tipo.StartsWith("escanteios_", StringComparison.Ordinal)) return FamiliaMercado.Escanteios;

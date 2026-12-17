@@ -11,6 +11,7 @@ namespace DuplaChance.Ingestao.OddsApiIo;
 /// <item>cancelled -> Cancelado (toda selecao devolvida). Evento re-emitido (replacedBy) tambem e cancelled.</item>
 /// <item>futebol: os mercados da casa sao de 90 minutos -> periods.ft (fim do tempo regulamentar). Sem ft, o
 /// placar de cabeca so vale se nao houve prorrogacao/penaltis (sem ot/ap): ele inclui a prorrogacao.</item>
+/// <item>futebol: intervalo = periods.p1 (gols do 1o tempo), se coerente com o final; liquida os mercados de tempo.</item>
 /// <item>basquete/futebol americano: o Vencedor e os totais incluem a prorrogacao -> placar de cabeca (home/away;
 /// nunca penaltis), senao ot, senao ft.</item>
 /// <item>tenis: SETS = periods.ft (set sports: sets vencidos), senao o placar de cabeca; GAMES = soma de p1..pN
@@ -46,7 +47,14 @@ public static class ResultadoOddsApiIo
                      ?? (scores.Periodo("ot") is null && scores.Periodo("ap") is null && scores.Home is { } h && scores.Away is { } a
                          ? (h, a) : null);
 
-        return placar is { } p ? new JogoEncerrado(jogo, p.Casa, p.Fora, StatusEncerramento.Encerrado, EncerradoEm: em) : null;
+        if (placar is not { } p) return null;
+        // Futebol: intervalo = periods.p1 (1o tempo), so se coerente com o final (cada lado entre 0 e o final): liquida os
+        // mercados de tempo pelo placar de cada periodo. Sem p1 (ou incoerente), os de tempo vao ao grade/gerente.
+        var intervalo = esporte == Esportes.Futebol && scores.Periodo("p1") is { } p1
+                        && PlacarTempos.De(p.Casa, p.Fora, p1.Casa, p1.Fora) is not null
+            ? p1 : ((int Casa, int Fora)?)null;
+        return new JogoEncerrado(jogo, p.Casa, p.Fora, StatusEncerramento.Encerrado, EncerradoEm: em,
+            IntervaloCasa: intervalo?.Casa, IntervaloFora: intervalo?.Fora);
     }
 
     /// <summary>Melhor de quantos sets: Grand Slam masculino = 5 (pelo sport_key do catalogo), o resto 3.</summary>

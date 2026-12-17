@@ -31,6 +31,7 @@ public sealed class MigracoesOrquestradorTests
             .And.Contain(m => m.EndsWith("_CriarAposta"))
             .And.Contain(m => m.EndsWith("_PernasSameGame"))
             .And.Contain(m => m.EndsWith("_ClvSelecoes"))
-            .And.Contain(m => m.EndsWith("_FechamentoClv"));
+            .And.Contain(m => m.EndsWith("_FechamentoClv"))
+            .And.Contain(m => m.EndsWith("_IntervaloResultadoJogo"));
     }
 }

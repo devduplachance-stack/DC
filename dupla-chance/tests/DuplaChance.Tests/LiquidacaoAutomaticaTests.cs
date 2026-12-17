@@ -291,6 +291,37 @@ public sealed class LiquidacaoAutomaticaTests : IAsyncLifetime, IDisposable
         Saldo().Should().Be(300m + 100m + 185m);
     }
 
+    // Mercados de tempo: com o intervalo no fim de jogo, liquidam pelo placar de cada periodo (e o intervalo fica gravado).
+    [Fact]
+    public void Mercado_de_tempo_liquida_pelo_intervalo_e_final()
+    {
+        var primeiro = Apostar(100m, MercadoExtra("fla-cor", "primeiro_tempo_1x2", "casa", 2.80m).Value);
+        var segundo = Apostar(100m, MercadoExtra("fla-cor", "segundo_tempo_1x2", "fora", 3.50m).Value);
+        var ambos = Apostar(100m, MercadoExtra("fla-cor", "tempos_gol_em_ambos", "sim", 2.20m).Value);
+
+        // Intervalo 1-0, final 1-2: o mandante venceu o 1o tempo e o visitante o 2o (0-2).
+        _liquidacao.LiquidarJogo(new JogoEncerrado(new FixtureId("fla-cor"), 1, 2, StatusEncerramento.Encerrado,
+            IntervaloCasa: 1, IntervaloFora: 0), _relogio.Agora);
+
+        Bilhete(primeiro).Status.Should().Be(StatusBilhete.Ganho);
+        Bilhete(segundo).Status.Should().Be(StatusBilhete.Ganho);
+        Bilhete(ambos).Status.Should().Be(StatusBilhete.Ganho);
+        _bancoBilhetes.Db.ResultadosJogo.Single(r => r.JogoId == "fla-cor")
+            .Should().Match<ResultadoJogo>(r => r.IntervaloCasa == 1 && r.IntervaloFora == 0);
+    }
+
+    [Fact]
+    public void Mercado_de_tempo_sem_intervalo_fica_aguardando_manual()
+    {
+        var id = Apostar(100m, MercadoExtra("fla-cor", "primeiro_tempo_total_0.5", "mais", 1.40m).Value);
+
+        Encerrar("fla-cor", 2, 0); // fonte sem o placar do intervalo
+
+        var b = Bilhete(id);
+        b.Status.Should().Be(StatusBilhete.Aberto);
+        b.Selecoes.Single().AguardandoManual.Should().BeTrue();
+    }
+
     private SelectionId MercadoExtra(string jogo, string tipo, string opcao, decimal odd)
     {
         var mercado = new Market(new MarketId($"{jogo}:{tipo}"), new FixtureId(jogo), tipo, tipo, PriceState.Open);

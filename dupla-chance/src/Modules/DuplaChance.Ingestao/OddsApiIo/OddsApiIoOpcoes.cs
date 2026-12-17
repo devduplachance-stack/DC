@@ -66,6 +66,9 @@ public sealed class OddsApiIoOpcoes
     public const string MercadosTempo = "ML HT,Totals HT,ML 2H,Totals 2H,Both Teams To Score HT,Half Time / Full Time";
     public const string MercadoProps = "Player Props";
 
+    /// <summary>Sem LiquidacaoExterna, o modelo de tempos ainda le estes do feed (calibracao do 1o tempo e referencia sharp).</summary>
+    public const string MercadosTempoModeloFeed = "ML HT,Totals HT,ML 2H,Totals 2H,Both Teams To Score HT";
+
     /// <summary>Mercados configurados (sem vazios) ou, se nenhum, os padrao (+ cauda longa liquidavel por fora).</summary>
     public IReadOnlyDictionary<string, string> MercadosAtivos()
     {
@@ -75,6 +78,8 @@ public sealed class OddsApiIoOpcoes
         var padrao = new Dictionary<string, string>(MercadosPadrao, StringComparer.OrdinalIgnoreCase);
         if (LiquidacaoExterna)
             padrao[SportsOddsApiIo.Futebol] += "," + MercadosEscanteiosCartoes + "," + MercadosTempo;
+        else if (MercadosModelo && MercadosTempoModelo)
+            padrao[SportsOddsApiIo.Futebol] += "," + MercadosTempoModeloFeed; // calibra a divisao 1o/2o tempo
         if (LiquidacaoExterna && Props)
             foreach (var esporte in new[] { SportsOddsApiIo.Basquete, SportsOddsApiIo.FutebolAmericano })
                 padrao[esporte] += "," + MercadoProps;
@@ -130,6 +135,29 @@ public sealed class OddsApiIoOpcoes
 
     /// <summary>Linhas de total de gols de CADA time (total_casa_/total_fora_) pelo modelo.</summary>
     public string LinhasTotalTime { get; set; } = "0.5,1.5,2.5";
+
+    /// <summary>
+    /// Futebol pre-jogo, com MercadosModelo: mercados de tempo e combinados pelo modelo dividido em 1o/2o tempo (total, 1x2,
+    /// dupla chance, ambas marcam, total por time, par/impar e 1o a marcar do 1o tempo; total, 1x2 e par/impar do 2o tempo;
+    /// gol/time marcando nos dois tempos, menos de L em cada tempo, tempo com mais gols; 1x2 + total). Liquidados pelo
+    /// placar de cada periodo (intervalo + final). false = so os de tempo cotados pelo feed (com LiquidacaoExterna).
+    /// </summary>
+    public bool MercadosTempoModelo { get; set; } = true;
+
+    /// <summary>Fracao dos gols esperados no 1o tempo quando o feed nao traz linha de total do 1o tempo (0.30..0.60).</summary>
+    public double FracaoGolsPrimeiroTempo { get; set; } = 0.45;
+
+    /// <summary>Linhas (.5) de total de gols de cada tempo pelo modelo.</summary>
+    public string LinhasTotaisTempo { get; set; } = "0.5,1.5,2.5";
+
+    /// <summary>Linhas (.5) de total de gols de cada time no 1o tempo pelo modelo.</summary>
+    public string LinhasTotalTimeTempo { get; set; } = "0.5,1.5";
+
+    /// <summary>Linhas (.5) do "menos de L gols em cada tempo".</summary>
+    public string LinhasMenosAmbosTempos { get; set; } = "1.5";
+
+    /// <summary>Linhas (.5) do 1x2 + total combinado (resultado_total_{L}).</summary>
+    public string LinhasResultadoTotal { get; set; } = "1.5,2.5,3.5";
 
     public static IReadOnlyList<decimal> ListaDeLinhas(string? texto)
         => (texto ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)

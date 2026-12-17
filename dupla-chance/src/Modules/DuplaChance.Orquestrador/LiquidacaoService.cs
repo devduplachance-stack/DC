@@ -163,7 +163,7 @@ public sealed class LiquidacaoService
         }
         var novo = new ResultadoJogo(fim.JogoId.Value, fim.PlacarCasa, fim.PlacarFora, fim.Status,
             fim.MercadosAnulados?.Select(m => m.Value), (fim.EncerradoEm ?? agora).ToUniversalTime(), agora,
-            fim.SetsCasa, fim.SetsFora, fim.VencedorDesistencia);
+            fim.SetsCasa, fim.SetsFora, fim.VencedorDesistencia, fim.IntervaloCasa, fim.IntervaloFora);
         _db.ResultadosJogo.Add(novo);
         try
         {
@@ -217,9 +217,9 @@ public sealed class LiquidacaoService
             var gravado = RegistrarResultadoSemTrava(fim, agora);
             fim = new JogoEncerrado(fim.JogoId, gravado.PlacarCasa, gravado.PlacarFora, gravado.Status,
                 gravado.ListaMercadosAnulados.Select(m => new MarketId(m)).ToList(), gravado.EncerradoEm,
-                gravado.SetsCasa, gravado.SetsFora, gravado.VencedorDesistencia);
+                gravado.SetsCasa, gravado.SetsFora, gravado.VencedorDesistencia, gravado.IntervaloCasa, gravado.IntervaloFora);
             var jogo = fim.JogoId.Value;
-            var placar = new PlacarFinal(fim.PlacarCasa, fim.PlacarFora, fim.SetsCasa, fim.SetsFora);
+            var placar = new PlacarFinal(fim.PlacarCasa, fim.PlacarFora, fim.SetsCasa, fim.SetsFora, fim.IntervaloCasa, fim.IntervaloFora);
             var anulados = (fim.MercadosAnulados ?? []).Select(m => m.Value).ToHashSet(StringComparer.Ordinal);
             var jogoAnulado = fim.Status is StatusEncerramento.Cancelado or StatusEncerramento.Abandonado;
 

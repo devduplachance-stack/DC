@@ -5,11 +5,15 @@ namespace DuplaChance.Orquestrador;
 
 /// <summary>
 /// Placar final: gols no futebol, pontos nos esportes sem empate, GAMES no tenis. Sets so no tenis (quem
-/// vence a partida); null nos outros.
+/// vence a partida); null nos outros. Intervalo: gols do 1o tempo no futebol (mercados de tempo), se a fonte informou.
 /// </summary>
-public readonly record struct PlacarFinal(int Casa, int Fora, int? SetsCasa = null, int? SetsFora = null)
+public readonly record struct PlacarFinal(int Casa, int Fora, int? SetsCasa = null, int? SetsFora = null,
+    int? IntervaloCasa = null, int? IntervaloFora = null)
 {
     public int Total => Casa + Fora;
+
+    /// <summary>Futebol: placar por periodo (intervalo + final), quando o intervalo veio e e coerente; senao null.</summary>
+    public PlacarTempos? Tempos => PlacarTempos.De(Casa, Fora, IntervaloCasa, IntervaloFora);
     public override string ToString() => $"{Casa}-{Fora}";
 }
 
@@ -96,7 +100,7 @@ public sealed class AvaliadorMercado
     private readonly IReadOnlyList<IAvaliadorMercado> _avaliadores;
 
     public AvaliadorMercado(IEnumerable<IAvaliadorMercado>? extras = null)
-        => _avaliadores = [.. extras ?? [], new AvaliadorTenis(), new AvaliadorPorPlacar()];
+        => _avaliadores = [.. extras ?? [], new AvaliadorTenis(), new AvaliadorTempos(), new AvaliadorPorPlacar()];
 
     public static AvaliadorMercado Padrao { get; } = new();
 
@@ -300,6 +304,30 @@ public sealed class AvaliadorTenis : IAvaliadorMercado
         {
             "casa" => ResultadoSelecao.De(sc > sf),
             "fora" => ResultadoSelecao.De(sf > sc),
+            _ => null,
+        };
+    }
+}
+
+/// <summary>
+/// Futebol, mercados de tempo pelo placar de cada periodo (intervalo + final; 2o tempo = final - intervalo), com a MESMA
+/// funcao que os precifica (ModeloTempos.Desfecho): primeiro_tempo_*, segundo_tempo_*, tempos_*, intervalo_final. Com o
+/// intervalo, o 1o/ultimo a marcar do jogo tambem decide quando o tempo do 1o (ou do ultimo) gol teve um time so marcando.
+/// Sem intervalo no placar: null (o mercado de tempo segue para a liquidacao externa ou o gerente).
+/// </summary>
+public sealed class AvaliadorTempos : IAvaliadorMercado
+{
+    public ResultadoSelecao? Avaliar(string tipo, string opcao, PlacarFinal placar)
+    {
+        if (placar.Tempos is not { } t) return null;
+        var d = tipo is "primeiro_marcar" or "ultimo_marcar"
+            ? ModeloTempos.DesfechoPrimeiroUltimo(tipo, opcao, t)
+            : ModeloTempos.Desfecho(tipo, opcao, t);
+        return d switch
+        {
+            DesfechoPerna.Ganha => ResultadoSelecao.Ganha,
+            DesfechoPerna.Perde => ResultadoSelecao.Perdida,
+            DesfechoPerna.Devolve => ResultadoSelecao.Devolvida,
             _ => null,
         };
     }

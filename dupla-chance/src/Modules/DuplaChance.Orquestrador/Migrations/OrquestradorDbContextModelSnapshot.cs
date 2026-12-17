@@ -242,6 +242,12 @@ namespace DuplaChance.Orquestrador.Migrations
                     b.Property<DateTimeOffset>("EncerradoEm")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<int?>("IntervaloCasa")
+                        .HasColumnType("integer");
+
+                    b.Property<int?>("IntervaloFora")
+                        .HasColumnType("integer");
+
                     b.Property<string>("MercadosAnulados")
                         .HasColumnType("text");
 
