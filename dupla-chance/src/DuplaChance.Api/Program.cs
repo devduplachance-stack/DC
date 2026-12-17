@@ -36,9 +36,21 @@ foreach (var m in modules)
     m.RegistrarServicos(builder.Services, builder.Configuration);
 
 // --- Autorizacao. A autenticacao JWT (AddAuthentication + JwtBearer) e registrada pelo modulo
-// Identidade, que tambem emite o token. Neste incremento NENHUM endpoint exige [Authorize]:
-// os endpoints de dev continuam abertos. ---
+// Identidade, que tambem emite o token. Os endpoints declaram o acesso: os de cliente/gestao exigem token e perfil
+// ([Authorize(Roles = ...)] / RequireAuthorization); so a vitrine, o login/cadastro, os escudos e os health checks
+// sao publicos (AllowAnonymous), e os de dev so existem em Development. ---
 builder.Services.AddAuthorization();
+
+// --- Compressao (Brotli e Gzip) das respostas JSON: o /precos e grande e vai para o Brasil. Os tipos sao os padrao
+// (application/json, text/*...): o SSE (text/event-stream) e as imagens ficam de fora. Fastest: pouca CPU. ---
+builder.Services.AddResponseCompression(o =>
+{
+    o.EnableForHttps = true;
+    o.Providers.Add<Microsoft.AspNetCore.ResponseCompression.BrotliCompressionProvider>();
+    o.Providers.Add<Microsoft.AspNetCore.ResponseCompression.GzipCompressionProvider>();
+});
+builder.Services.Configure<Microsoft.AspNetCore.ResponseCompression.BrotliCompressionProviderOptions>(o => o.Level = System.IO.Compression.CompressionLevel.Fastest);
+builder.Services.Configure<Microsoft.AspNetCore.ResponseCompression.GzipCompressionProviderOptions>(o => o.Level = System.IO.Compression.CompressionLevel.Fastest);
 
 builder.Services.AddEndpointsApiExplorer();
 builder.Services.AddSwaggerGen(c =>
@@ -154,6 +166,31 @@ if (atrasDeProxy)
     });
     app.UseForwardedHeaders();
 }
+
+// Cabecalhos de seguranca em toda resposta (API JSON: nada de sniffing, de iframe nem de Referer para fora).
+app.Use((http, next) =>
+{
+    var h = http.Response.Headers;
+    h.XContentTypeOptions = "nosniff";
+    h.XFrameOptions = "DENY";
+    h["Referrer-Policy"] = "no-referrer";
+    // Cache: o que nao declara nada nao e guardado por ninguem (navegador, CDN, proxy). So as rotas publicas e iguais
+    // para todos declaram cache de borda (CacheavelNaBorda) e os escudos, o proprio max-age.
+    if (http.Request.Path.StartsWithSegments("/api"))
+        http.Response.OnStarting(() =>
+        {
+            if (string.IsNullOrEmpty(http.Response.Headers.CacheControl))
+                http.Response.Headers.CacheControl = "no-store";
+            return Task.CompletedTask;
+        });
+    return next(http);
+});
+// HSTS so em Producao (HTTPS garantido pelo Render; o esquema ja e o do cliente pelo ForwardedHeaders acima).
+if (app.Environment.IsProduction())
+    app.UseHsts();
+
+// Compressao das respostas, menos nas de identidade (tokens): sem compressao ali, nada de ataque estilo BREACH.
+app.UseWhen(http => !http.Request.Path.StartsWithSegments("/api/identidade"), ramo => ramo.UseResponseCompression());
 
 app.UseSerilogRequestLogging();
 

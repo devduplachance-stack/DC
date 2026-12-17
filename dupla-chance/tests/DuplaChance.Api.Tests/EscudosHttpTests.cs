@@ -3,6 +3,7 @@ using DuplaChance.Ingestao.Escudos;
 using FluentAssertions;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.TestHost;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Xunit;
@@ -33,7 +34,7 @@ public sealed class EscudosHttpTests
         }
     }
 
-    private static WebApplicationFactory<Program> Api(OrigemFalsa origem)
+    private static WebApplicationFactory<Program> Api<T>(T origem) where T : class, IFonteEscudo, IFonteEscudoLiga
         => ApiFixture.CriarFabrica(limiteLoginPorIp: 100_000).WithWebHostBuilder(b => b.ConfigureTestServices(s =>
         {
             s.RemoveAll<IFonteEscudo>();
@@ -157,5 +158,66 @@ public sealed class EscudosHttpTests
         var pedidos = origem.Pedidos.Count;
         (await http.GetAsync("/api/escudos/flamengo")).StatusCode.Should().Be(HttpStatusCode.OK);
         origem.Pedidos.Count.Should().Be(pedidos, "o escudo conhecido sai da memoria");
+    }
+
+    // Origem que conhece TODO time e liga: o teste so olha a ordem e se ficou quente, nao a falta de escudo.
+    private sealed class OrigemCompleta : IFonteEscudo, IFonteEscudoLiga
+    {
+        public readonly List<string> Pedidos = new();
+
+        public Task<EscudoResolvido?> ResolverLigaAsync(LigaParaEscudo liga, CancellationToken ct)
+        {
+            lock (Pedidos) Pedidos.Add("liga:" + liga.Nome);
+            return Task.FromResult<EscudoResolvido?>(new EscudoResolvido(Png, "image/png"));
+        }
+
+        public Task<EscudoResolvido?> ResolverAsync(string nomeTime, string? liga, CancellationToken ct)
+        {
+            lock (Pedidos) Pedidos.Add(nomeTime);
+            return Task.FromResult<EscudoResolvido?>(new EscudoResolvido(Png, "image/png"));
+        }
+    }
+
+    [Fact]
+    public async Task No_startup_os_times_das_ligas_principais_ficam_com_escudo_quente_antes_dos_demais()
+    {
+        var origem = new OrigemCompleta();
+        // Pre-aquecimento LIGADO (o fixture desliga) e sem espera entre pedidos: a origem e falsa, sem rede.
+        using var api = Api(origem).WithWebHostBuilder(b => b.ConfigureAppConfiguration((_, c) =>
+            c.AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["Escudos:IntervaloPreAquecimentoSegundos"] = "3600",
+                ["Escudos:EsperaEntreOrigemMs"] = "0",
+            })));
+        var http = api.CreateClient(); // sobe o host (e o pre-aquecimento)
+        var aquecimento = api.Services.GetServices<Microsoft.Extensions.Hosting.IHostedService>().OfType<PreAquecimentoEscudos>().Single();
+
+        await aquecimento.LigasPrincipaisQuentes.WaitAsync(TimeSpan.FromSeconds(30));
+
+        var vitrine = api.Services.GetRequiredService<Microsoft.Extensions.Options.IOptions<DuplaChance.Ingestao.Vitrine.VitrineOpcoes>>().Value;
+        var book = api.Services.GetRequiredService<DuplaChance.Ingestao.PriceBook>().Listar();
+        var principais = book.Where(j => vitrine.Posicao(DuplaChance.Ingestao.Esportes.SportKey(j.Jogo)) is not null).ToList();
+        principais.Should().NotBeEmpty("o seed tem jogos das ligas principais");
+        var conhecidos = api.Services.GetRequiredService<EscudosConhecidos>();
+        var agora = DateTimeOffset.UtcNow;
+        var chaves = principais.SelectMany(j => new[] { j.Jogo.MandanteLogoUrl, j.Jogo.VisitanteLogoUrl, j.Jogo.LigaLogoUrl })
+            .Select(EscudosConhecidos.ChaveDaUrl).OfType<string>().Distinct().ToList();
+        chaves.Should().NotBeEmpty();
+        chaves.Should().OnlyContain(c => conhecidos.Decidido(c, agora), "times e ligas principais decididos logo apos o startup");
+
+        // E publicados: o /precos de um jogo principal ja traz a URL do escudo (sem 404, direto da memoria).
+        var jogo = principais.First(j => j.Jogo.MandanteLogoUrl is not null && conhecidos.Servido(EscudosConhecidos.ChaveDaUrl(j.Jogo.MandanteLogoUrl)!) is not null);
+        var resposta = (await ApiFixture.LerAsync(await http.GetAsync($"/api/ingestao/precos?jogo={Uri.EscapeDataString(jogo.Jogo.Id.Value)}"))).EnumerateArray().Single();
+        resposta.GetProperty("mandanteLogoUrl").GetString().Should().Be(jogo.Jogo.MandanteLogoUrl);
+
+        // Ordem: nenhuma chave de fora das principais foi pedida antes da ultima das principais.
+        var nomesPrincipais = principais.SelectMany(j => new[] { j.Jogo.Mandante, j.Jogo.Visitante }).ToHashSet();
+        List<string> pedidos;
+        lock (origem.Pedidos) pedidos = origem.Pedidos.ToList();
+        var times = pedidos.Where(p => !p.StartsWith("liga:", StringComparison.Ordinal)).ToList();
+        var ultimaPrincipal = times.FindLastIndex(nomesPrincipais.Contains);
+        var primeiraOutra = times.FindIndex(t => !nomesPrincipais.Contains(t));
+        if (ultimaPrincipal >= 0 && primeiraOutra >= 0)
+            primeiraOutra.Should().BeGreaterThan(ultimaPrincipal, "as ligas principais vem primeiro na fila");
     }
 }

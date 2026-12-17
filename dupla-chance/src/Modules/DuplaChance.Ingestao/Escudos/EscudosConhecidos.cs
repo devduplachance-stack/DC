@@ -68,7 +68,9 @@ public sealed class EscudosConhecidos
 /// Pre-aquecimento dos escudos, em segundo plano: na subida carrega do banco o que ja se sabe (positivos e negativos)
 /// e, a cada Escudos:IntervaloPreAquecimentoSegundos, resolve os escudos dos times e ligas do book que ainda nao estao
 /// decididos, UM por vez (com Escudos:EsperaEntreOrigemMs entre eles, para nao martelar a origem). O que resolve
-/// passa a ser publicado no /precos no proximo request.
+/// passa a ser publicado no /precos no proximo request. A fila comeca pelas LIGAS PRINCIPAIS (ordem da whitelist
+/// Vitrine:LigasPrincipais): a 1a passada sai logo apos carregar o banco e aquece primeiro os times das ligas que a
+/// home mostra; LigasPrincipaisQuentes completa quando essa parte acaba (log + testes).
 /// </summary>
 public sealed class PreAquecimentoEscudos : BackgroundService
 {
@@ -78,10 +80,13 @@ public sealed class PreAquecimentoEscudos : BackgroundService
     private readonly TimeProvider _relogio;
     private readonly EscudosOpcoes _opcoes;
     private readonly ILogger<PreAquecimentoEscudos> _log;
+    private readonly Vitrine.VitrineOpcoes _vitrine;
+    private readonly TaskCompletionSource _principaisQuentes = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     public PreAquecimentoEscudos(IServiceScopeFactory escopos, PriceBook book, EscudosConhecidos conhecidos, TimeProvider relogio,
-        IOptions<EscudosOpcoes> opcoes, ILogger<PreAquecimentoEscudos> log)
+        IOptions<EscudosOpcoes> opcoes, ILogger<PreAquecimentoEscudos> log, IOptions<Vitrine.VitrineOpcoes>? vitrine = null)
     {
+        _vitrine = vitrine?.Value ?? new Vitrine.VitrineOpcoes();
         _escopos = escopos;
         _book = book;
         _conhecidos = conhecidos;
@@ -89,6 +94,9 @@ public sealed class PreAquecimentoEscudos : BackgroundService
         _opcoes = opcoes.Value;
         _log = log;
     }
+
+    /// <summary>Completa quando os escudos dos times/ligas principais do book estao todos decididos (1a vez).</summary>
+    public Task LigasPrincipaisQuentes => _principaisQuentes.Task;
 
     protected override async Task ExecuteAsync(CancellationToken ct)
     {
@@ -132,10 +140,15 @@ public sealed class PreAquecimentoEscudos : BackgroundService
         _log.LogInformation("Escudos: {Positivos} conhecidos carregados do cache", _conhecidos.Positivos);
     }
 
-    /// <summary>Uma passada: os pendentes do book, um por vez. Publico para os testes.</summary>
+    /// <summary>Uma passada: os pendentes do book, um por vez, ligas principais primeiro. Publico para os testes.</summary>
     public async Task AquecerAsync(CancellationToken ct)
     {
-        foreach (var chave in Pendentes())
+        var inicio = _relogio.GetTimestamp();
+        var pendentes = PendentesComPrioridade();
+        var principais = pendentes.Count(p => p.Principal);
+        if (principais == 0) MarcarPrincipaisQuentes(inicio, 0);
+        var feitos = 0;
+        foreach (var (chave, principal) in pendentes)
         {
             ct.ThrowIfCancellationRequested();
             using (var escopo = _escopos.CreateScope())
@@ -146,21 +159,33 @@ public sealed class PreAquecimentoEscudos : BackgroundService
                 else
                     await cache.ObterAsync(chave, ct);
             }
+            if (principal && ++feitos == principais) MarcarPrincipaisQuentes(inicio, principais);
             if (_opcoes.EsperaEntreOrigemMs > 0)
                 await Task.Delay(TimeSpan.FromMilliseconds(_opcoes.EsperaEntreOrigemMs), _relogio, ct);
         }
     }
 
-    /// <summary>Chaves de escudo (times e ligas) que o book publicaria e que ainda nao estao decididas.</summary>
-    public IReadOnlyList<string> Pendentes()
+    private void MarcarPrincipaisQuentes(long inicio, int resolvidos)
+    {
+        if (_principaisQuentes.TrySetResult())
+            _log.LogInformation("Escudos: ligas principais aquecidas em {Ms} ms ({Resolvidos} resolvidos agora, {Positivos} conhecidos)",
+                (long)_relogio.GetElapsedTime(inicio).TotalMilliseconds, resolvidos, _conhecidos.Positivos);
+    }
+
+    /// <summary>Chaves de escudo (times e ligas) que o book publicaria e que ainda nao estao decididas, principais primeiro.</summary>
+    public IReadOnlyList<string> Pendentes() => PendentesComPrioridade().Select(p => p.Chave).ToList();
+
+    private List<(string Chave, bool Principal)> PendentesComPrioridade()
     {
         var agora = _relogio.GetUtcNow();
+        // Ordem estavel: posicao da liga na whitelist (fora dela = fim), depois o inicio do jogo (o que vem antes aparece antes).
         return _book.Listar()
-            .SelectMany(j => new[] { j.Jogo.MandanteLogoUrl, j.Jogo.VisitanteLogoUrl, j.Jogo.LigaLogoUrl })
-            .Select(EscudosConhecidos.ChaveDaUrl)
-            .OfType<string>()
-            .Distinct(StringComparer.Ordinal)
-            .Where(c => !_conhecidos.Decidido(c, agora))
+            .Select(j => (j.Jogo, Posicao: _vitrine.Posicao(Esportes.SportKey(j.Jogo))))
+            .OrderBy(x => x.Posicao ?? int.MaxValue).ThenBy(x => x.Jogo.Inicio)
+            .SelectMany(x => new[] { x.Jogo.MandanteLogoUrl, x.Jogo.VisitanteLogoUrl, x.Jogo.LigaLogoUrl }
+                .Select(EscudosConhecidos.ChaveDaUrl).OfType<string>().Select(c => (Chave: c, Principal: x.Posicao is not null)))
+            .DistinctBy(x => x.Chave, StringComparer.Ordinal)
+            .Where(x => !_conhecidos.Decidido(x.Chave, agora))
             .ToList();
     }
 }

@@ -73,6 +73,8 @@ O `ASPNETCORE_ENVIRONMENT=Production` já vem na imagem.
 | `SimuladorAoVivo__TenisDesistencia` | `false` | `true`: o próximo jogo de tênis simulado termina por desistência (demonstração) |
 | `Jwt__ValidadeMinutos` | `60` | validade do token |
 | `LimiteLogin__Requisicoes` / `__JanelaSegundos` | `10` / `60` | rate limit do login por IP |
+| `LimiteApostas__Requisicoes` / `__JanelaSegundos` | `20` / `60` | rate limit de `POST /api/apostas` por usuário (sem usuário: por IP); acima, 429 com `Retry-After` |
+| `CacheBorda__SMaxAgeSegundos` / `__StaleWhileRevalidateSegundos` | `30` / `60` | cache na CDN da Vercel (via proxy `/borda` do front) dos GETs públicos e iguais para todos: vitrine, catálogo, busca, sugerida e `/precos` **sem jogo ao vivo**. Tudo o mais na API sai `no-store` (ao vivo, SSE, bilhete, conta, apostas, gestão). `0` desliga |
 | `Liquidacao__ReconciliacaoIntervaloSegundos` | `60` | reconciliação da liquidação |
 | `Liquidacao__ExternaIntervaloSegundos` | `60` | job da liquidação externa (cauda longa via `/settlements/grade`); mínimo 60 s. Só age com `Feed__Fonte=oddsapiio` + `Feed__OddsApiIo__LiquidacaoExterna=true` |
 | `Liquidacao__CapturaFechamentoIntervaloSegundos` | `30` | CLV durável: a cada N s grava no Postgres (`fechamento_clv`) o fechamento (último preço pré-jogo justo) dos jogos que começaram, uma vez por seleção, sem sobrescrever; também roda no desligamento. A liquidação lê daqui (fallback: memória), então um reinício no meio do jogo não zera o CLV. Mínimo 5 s |

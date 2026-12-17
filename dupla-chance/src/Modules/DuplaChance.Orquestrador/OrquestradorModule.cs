@@ -32,6 +32,9 @@ public sealed class OrquestradorModule : IModule
         });
         services.TryAddSingleton(TimeProvider.System);
         services.Configure<AceiteOpcoes>(config.GetSection(AceiteOpcoes.Secao));
+        // Rate limit dos envios de aposta, por usuario (fallback IP); limites na secao LimiteApostas.
+        services.Configure<OpcoesLimiteApostas>(config.GetSection(OpcoesLimiteApostas.Secao));
+        services.AddRateLimiter(o => o.AddPolicy<string, LimiteApostas>(LimiteApostas.Politica));
         services.TryAddSingleton<IEsperaAceiteAoVivo, EsperaAceiteAoVivo>();
         services.AddScoped<IBetAcceptanceService, BetAcceptanceService>();
         services.AddScoped<LiquidacaoService>();
@@ -87,7 +90,9 @@ public sealed class OrquestradorModule : IModule
                 r.Status == PlacementStatus.EnviadaParaDescarrego,
                 r.Motivo);
             return r.Status == PlacementStatus.Recusada ? TypedResults.UnprocessableEntity(corpo) : TypedResults.Ok(corpo);
-        }).WithTags("Apostas");
+        })
+            .RequireRateLimiting(LimiteApostas.Politica) // 429 por usuario (ou IP) acima de LimiteApostas
+            .WithTags("Apostas");
 
         // Bilhetes (dono ou gestao) e liquidacao pelo gerente (auditada): em todos os ambientes. A
         // apuracao automatica pelos resultados do feed entra depois, ao lado desta liquidacao manual.

@@ -40,12 +40,22 @@ public sealed class ApiFixture : IAsyncLifetime
         _fabrica = CriarFabrica(limiteLoginPorIp: 100_000);
     }
 
+    private ApiFixture(WebApplicationFactory<Program> fabrica) => _fabrica = fabrica;
+
+    /// <summary>Uma API propria (fora da colecao) com o limite de apostas dado; descarte com DisposeAsync.</summary>
+    public static async Task<ApiFixture> ComLimiteApostasAsync(int limiteApostas)
+    {
+        var api = new ApiFixture(CriarFabrica(limiteLoginPorIp: 100_000, limiteApostas: limiteApostas));
+        await api.InitializeAsync();
+        return api;
+    }
+
     /// <summary>
     /// Fabrica da API em Development. O rate limit do login por IP e FOLGADO por padrao: a suite inteira
     /// loga muitas vezes do mesmo "IP" (o TestServer nao tem IP remoto). O teste do rate limit pede um
     /// limite baixo.
     /// </summary>
-    public static WebApplicationFactory<Program> CriarFabrica(int limiteLoginPorIp, int janelaSegundos = 60)
+    public static WebApplicationFactory<Program> CriarFabrica(int limiteLoginPorIp, int janelaSegundos = 60, int limiteApostas = 100_000)
         => new WebApplicationFactory<Program>().WithWebHostBuilder(b =>
         {
             b.UseEnvironment("Development");
@@ -56,6 +66,9 @@ public sealed class ApiFixture : IAsyncLifetime
             {
                 ["LimiteLogin:Requisicoes"] = limiteLoginPorIp.ToString(System.Globalization.CultureInfo.InvariantCulture),
                 ["LimiteLogin:JanelaSegundos"] = janelaSegundos.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                // Apostas: folgado por padrao (a suite aposta muito com o mesmo cliente); o teste do 429 aperta.
+                ["LimiteApostas:Requisicoes"] = limiteApostas.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                ["LimiteApostas:JanelaSegundos"] = "60",
                 // Pre-aquecimento de escudos desligado: iria a origem real (rede) em segundo plano. Testado a parte.
                 ["Escudos:IntervaloPreAquecimentoSegundos"] = "0",
             }));

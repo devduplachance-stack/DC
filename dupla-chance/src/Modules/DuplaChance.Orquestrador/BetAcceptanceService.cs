@@ -86,13 +86,24 @@ public sealed class BetAcceptanceService : IBetAcceptanceService
         _relogio = relogio;
     }
 
+    // Travas listradas por bilhete (cliente + requestId): o mesmo envio repetido AO MESMO TEMPO (duplo clique, retry)
+    // espera o primeiro terminar e recebe o bilhete dele, sem refazer risco/reserva. Envios diferentes quase nunca
+    // dividem trava (1024 listras). Entre instancias, quem segura sao os indices unicos (bilhete e lancamento).
+    private static readonly object[] TravasEnvio = Enumerable.Range(0, 1024).Select(_ => new object()).ToArray();
+
     public PlacementResult Apostar(BetSlipInput aposta)
     {
         if (string.IsNullOrWhiteSpace(aposta.RequestId))
             return Recusar("identificador da requisição ausente");
 
-        // Idempotencia: a mesma requisicao devolve o bilhete que ela ja gerou, sem reservar de novo.
         var bilheteId = Bilhete.IdPara(aposta.Cliente.Value, aposta.RequestId);
+        lock (TravasEnvio[(bilheteId.GetHashCode() & int.MaxValue) % TravasEnvio.Length])
+            return ApostarNaTrava(aposta, bilheteId);
+    }
+
+    private PlacementResult ApostarNaTrava(BetSlipInput aposta, Guid bilheteId)
+    {
+        // Idempotencia: a mesma requisicao devolve o bilhete que ela ja gerou, sem reservar de novo.
         var existente = _db.Bilhetes.AsNoTracking().FirstOrDefault(b => b.Id == bilheteId);
         if (existente is not null)
             return Aceito(existente);

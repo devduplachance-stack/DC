@@ -44,6 +44,7 @@ public sealed class IngestaoModule : IModule
         // Vitrine: ligas principais + Odds Turbinadas e aposta sugerida do jogo (combos same-game do modelo, a favor da
         // casa; o aceite honra a odd da oferta vigente).
         services.Configure<Vitrine.VitrineOpcoes>(config.GetSection(Vitrine.VitrineOpcoes.Secao));
+        services.Configure<CacheBordaOpcoes>(config.GetSection(CacheBordaOpcoes.Secao));
         services.AddSingleton<Vitrine.MontadorTurbinadas>(sp => new Vitrine.MontadorTurbinadas(
             sp.GetRequiredService<PriceBook>(), sp.GetRequiredService<PriceBookOddsPort>(), sp.GetRequiredService<CriarApostaService>(),
             sp.GetRequiredService<TimeProvider>(), sp.GetRequiredService<IOptions<Vitrine.VitrineOpcoes>>(), config, aquecer: true));
@@ -266,7 +267,7 @@ public sealed class IngestaoModule : IModule
 
         // Filtros opcionais (aditivos; sem nenhum = o board inteiro, como antes): esporte, liga (id do catalogo), jogo
         // (repetivel), destaque (os jogos em destaque do esporte, regra do CatalogoVitrine), limite/offset (paginacao).
-        endpoints.MapGet("/api/ingestao/precos", Ok<List<PrecosJogoResposta>> (PrecosPublicados publicados, Vitrine.CatalogoVitrine catalogo, IServiceProvider sp,
+        endpoints.MapGet("/api/ingestao/precos", Ok<List<PrecosJogoResposta>> (HttpContext http, PrecosPublicados publicados, Vitrine.CatalogoVitrine catalogo, IServiceProvider sp,
             string? esporte, string? liga, [Microsoft.AspNetCore.Mvc.FromQuery] string[]? jogo, bool? destaque, int? limite, int? offset) =>
         {
             // Lista pronta do ciclo (sem copiar o book por request); aqui so filtra, pagina e poe o ao vivo.
@@ -288,11 +289,16 @@ public sealed class IngestaoModule : IModule
             // Ao vivo real (odds-api.io WS): placar e relogio; null sem o WebSocket ou fora do ao vivo. Muda fora do
             // ciclo do book: entra por request, so nos jogos da resposta.
             var aoVivo = sp.GetService<IEstadoAoVivo>();
-            return TypedResults.Ok(jogos.Select(j =>
+            var lista = jogos.Select(j =>
                 aoVivo?.Obter(j.Id) is { } av
                     ? j.Resposta with { AoVivo = new AoVivoResposta(av.PlacarCasa, av.PlacarFora, av.Minuto, av.SegundosJogados, av.RelogioRodando, av.Suspenso) }
-                    : j.Resposta).ToList());
+                    : j.Resposta).ToList();
+            // Jogo ao vivo na resposta: nada de cache de borda (odds mudam a cada lance). So pre-jogo vai para a CDN.
+            if (lista.Any(j => j.AoVivo is not null || j.Status is nameof(FixtureStatus.Live) or nameof(FixtureStatus.Suspended)))
+                CacheBorda.NaoGuardar(http);
+            return TypedResults.Ok(lista);
         })
+            .CacheavelNaBorda()
             .AllowAnonymous()
             .WithTags("Ingestao");
 
@@ -300,12 +306,14 @@ public sealed class IngestaoModule : IModule
         // vigentes, montadas por regra sobre o book. O aceite honra a odd turbinada pelo id da oferta.
         endpoints.MapGet("/api/vitrine", Ok<VitrineResposta> (IOptions<Vitrine.VitrineOpcoes> opcoes, ITurbinadasPort turbinadas, PriceBook book) =>
             TypedResults.Ok(new VitrineResposta(opcoes.Value.LigasEfetivas(), turbinadas.Vigentes().Select(o => RespostaOferta(o, book)).ToList())))
+            .CacheavelNaBorda()
             .AllowAnonymous()
             .WithTags("Vitrine");
 
         // Catalogo da vitrine (publico), por ciclo do book: menu de esportes, landing por esporte, ligas e busca.
         endpoints.MapGet("/api/vitrine/esportes", Ok<List<EsporteResposta>> (Vitrine.CatalogoVitrine catalogo) =>
                 TypedResults.Ok(catalogo.Contagens().Select(c => new EsporteResposta(c.Key, c.Value)).ToList()))
+            .CacheavelNaBorda()
             .AllowAnonymous()
             .WithTags("Vitrine");
 
@@ -319,16 +327,19 @@ public sealed class IngestaoModule : IModule
                     catalogo.Destaque(esporte).Select(j => j.Value).ToList(),
                     catalogo.AoVivo(esporte)));
             })
+            .CacheavelNaBorda()
             .AllowAnonymous()
             .WithTags("Vitrine");
 
         endpoints.MapGet("/api/vitrine/ligas", Ok<List<LigaResposta>> (Vitrine.CatalogoVitrine catalogo, EscudosConhecidos escudos, string? esporte) =>
                 TypedResults.Ok(catalogo.Ligas(string.IsNullOrWhiteSpace(esporte) ? Esportes.Futebol : esporte).Select(l => Liga(l, escudos)).ToList()))
+            .CacheavelNaBorda()
             .AllowAnonymous()
             .WithTags("Vitrine");
 
         endpoints.MapGet("/api/vitrine/busca", Ok<List<ResultadoBuscaResposta>> (Vitrine.CatalogoVitrine catalogo, string? q, int? limite) =>
                 TypedResults.Ok(catalogo.Buscar(q, limite ?? 20).Select(r => new ResultadoBuscaResposta(r.Tipo, r.Id, r.Titulo, r.Subtitulo, r.Inicio, r.Esporte)).ToList()))
+            .CacheavelNaBorda()
             .AllowAnonymous()
             .WithTags("Vitrine");
 
@@ -336,6 +347,7 @@ public sealed class IngestaoModule : IModule
         // 204 = sem sugestao (fora do futebol pre-jogo, sem modelo ou sem combo na faixa).
         endpoints.MapGet("/api/vitrine/jogos/{jogo}/sugerida", Results<Ok<OfertaTurbinadaResposta>, NoContent> (string jogo, ISugestaoJogoPort sugestoes, PriceBook book) =>
                 sugestoes.Sugerida(new FixtureId(jogo)) is { } o ? TypedResults.Ok(RespostaOferta(o, book)) : TypedResults.NoContent())
+            .CacheavelNaBorda()
             .AllowAnonymous()
             .WithTags("Vitrine");
 
@@ -467,7 +479,8 @@ public sealed class IngestaoModule : IModule
             http.Response.Headers.CacheControl = "public, max-age=300";
             return Results.NotFound();
         }
-        http.Response.Headers.CacheControl = $"public, max-age={opcoes.MaxAgeSegundos}";
+        // s-maxage: a CDN (proxy de escudos do front) guarda tambem, perto do usuario.
+        http.Response.Headers.CacheControl = $"public, max-age={opcoes.MaxAgeSegundos}, s-maxage={opcoes.MaxAgeSegundos}";
         // Com ETag, o If-None-Match do navegador recebe 304 sem corpo.
         return Results.File(escudo.Bytes, escudo.ContentType, entityTag: EntityTagHeaderValue.Parse(escudo.ETag));
     }
