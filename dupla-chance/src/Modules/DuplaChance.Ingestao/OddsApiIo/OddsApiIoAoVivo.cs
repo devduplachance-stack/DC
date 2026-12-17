@@ -28,7 +28,8 @@ public sealed record FimConexaoWs(
 /// resync_required/live depois de lastSeq): snapshot /odds/multi com includeSeq -> lastSeq = X-OddsAPI-Seq ->
 /// reconecta com ele.
 ///
-/// Reconexao (<see cref="AtrasoReconexao"/>): 1000 normal; 1012 restart (1-2 s); 1013 cooldown (alguns segundos);
+/// Reconexao: no maximo 1 conexao nova por minuto (<see cref="ComIntervaloMinimo"/>), com o backoff de
+/// <see cref="AtrasoReconexao"/> por cima: 1000 normal; 1012 restart (1-2 s); 1013 cooldown (alguns segundos);
 /// 1008 limite de conexoes (outra conexao da chave nos derrubou: espera mais, nao briga) ou cliente lento
 /// (reconecta com lastSeq); 1011/1006 backoff exponencial com jitter; HTTP 429 respeita Retry-After (1 conexao
 /// nova/min para quem reconecta sem parar); 426 = sem deflate (erro de configuracao).
@@ -71,10 +72,16 @@ public sealed class OddsApiIoAoVivo : BackgroundService
             .Select(kv => (kv.Key, kv.Value))
             .ToList();
 
-    /// <summary>markets: uniao (sem repetir) dos mercados dos esportes, max 40.</summary>
+    /// <summary>
+    /// markets: uniao (sem repetir) dos mercados dos esportes que estao em MercadosAoVivo (os principais do ao vivo;
+    /// vazio = todos), max 40.
+    /// </summary>
     public string Mercados()
     {
+        var aoVivo = (_opcoes.MercadosAoVivo ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
         var todos = Esportes().SelectMany(e => e.Mercados.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+            .Where(m => aoVivo.Count == 0 || aoVivo.Contains(m))
             .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
         if (todos.Count > 40)
             _log.LogWarning("odds-api.io WS: {N} mercados configurados; o WebSocket aceita 40, os excedentes ficam de fora", todos.Count);
@@ -99,11 +106,13 @@ public sealed class OddsApiIoAoVivo : BackgroundService
             return;
         }
         var falhas = 0;
+        DateTimeOffset? ultimaAbertura = null;
         while (!ct.IsCancellationRequested)
         {
             FimConexaoWs fim;
             try
             {
+                ultimaAbertura = _relogio.GetUtcNow();
                 fim = await ConectarUmaVezAsync(ct);
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
@@ -117,7 +126,7 @@ public sealed class OddsApiIoAoVivo : BackgroundService
             }
 
             falhas = fim.Duracao >= TimeSpan.FromSeconds(60) || fim.Resync ? 0 : falhas + 1;
-            var atraso = AtrasoReconexao(fim, falhas, _opcoes, _sorte.NextDouble());
+            var atraso = ComIntervaloMinimo(AtrasoReconexao(fim, falhas, _opcoes, _sorte.NextDouble()), ultimaAbertura, _relogio.GetUtcNow(), _opcoes);
             _log.Log(fim.Recusa is HttpStatusCode.UpgradeRequired or HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden ? LogLevel.Error : LogLevel.Information,
                 "odds-api.io WS: conexao terminou (codigo {Codigo} {Motivo}; recusa {Recusa}; resync {Resync}); reconectando em {Atraso}",
                 fim.Codigo, fim.Motivo, fim.Recusa is { } r ? (int)r : null, fim.Resync, atraso);
@@ -163,6 +172,17 @@ public sealed class OddsApiIoAoVivo : BackgroundService
             1008 => exp < TimeSpan.FromSeconds(30) ? TimeSpan.FromSeconds(30) : exp, // outra conexao da chave: nao brigar
             _ => exp,                                                          // 1006, 1011 e outros
         };
+    }
+
+    /// <summary>
+    /// No maximo 1 conexao nova por minuto (IntervaloMinimoConexaoSegundos, min 60): o atraso nunca deixa a proxima
+    /// abertura cair antes de ultimaAbertura + intervalo. Atraso maior (backoff, Retry-After) fica como esta.
+    /// </summary>
+    public static TimeSpan ComIntervaloMinimo(TimeSpan atraso, DateTimeOffset? ultimaAbertura, DateTimeOffset agora, OddsApiIoOpcoes o)
+    {
+        if (ultimaAbertura is not { } ultima) return atraso;
+        var falta = ultima.AddSeconds(Math.Max(60, o.IntervaloMinimoConexaoSegundos)) - agora;
+        return falta > atraso ? falta : atraso;
     }
 
     /// <summary>Uma conexao, do handshake ao fechamento. Publico para teste.</summary>

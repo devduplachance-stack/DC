@@ -1,3 +1,4 @@
+using DuplaChance.Shared.Domain;
 using System.Net;
 using System.Net.Http.Json;
 using FluentAssertions;
@@ -229,6 +230,41 @@ public sealed class AutorizacaoHttpTests
         var buscaLiga = (await ApiFixture.LerAsync(await _api.Http().GetAsync("/api/vitrine/busca?q=brasileirao"))).EnumerateArray().First();
         buscaLiga.GetProperty("tipo").GetString().Should().Be("liga");
         buscaLiga.GetProperty("id").GetString().Should().Be("soccer_brazil_campeonato");
+    }
+
+    [Fact]
+    public async Task Precos_ao_vivo_filtram_so_os_jogos_em_andamento_e_o_menu_conta_os_ao_vivo()
+    {
+        var book = (DuplaChance.Ingestao.PriceBook)_api.Servicos.GetService(typeof(DuplaChance.Ingestao.PriceBook))!;
+        var id = new FixtureId("teste-ao-vivo-http");
+        book.Atualizar(new DuplaChance.Ingestao.LoteOdds([new Fixture(id, "soccer_epl", "Casa AV", "Fora AV", DateTimeOffset.UtcNow.AddMinutes(-30), FixtureStatus.Live,
+            Liga: "Premier League")],
+            [
+                new Market(new MarketId("teste-ao-vivo-http:1x2"), id, "1x2", "Resultado final", PriceState.Open, AoVivo: true),
+                new Market(new MarketId("teste-ao-vivo-http:escanteios"), id, "total_escanteios_9.5", "Total de escanteios", PriceState.Open),
+            ], [], []), DateTimeOffset.UtcNow);
+        try
+        {
+            var aoVivo = (await ApiFixture.LerAsync(await _api.Http().GetAsync("/api/ingestao/precos?aoVivo=true"))).EnumerateArray()
+                .Select(j => (Id: j.GetProperty("jogo").GetString(), Status: j.GetProperty("status").GetString())).ToList();
+            aoVivo.Should().Contain(j => j.Id == id.Value);
+            aoVivo.Should().OnlyContain(j => j.Status == "Live" || j.Status == "Suspended");
+
+            // Cada mercado diz se e ao vivo: o pre-jogo de um jogo ao vivo fica fechado para sempre (o front o esconde).
+            var mercados = (await ApiFixture.LerAsync(await _api.Http().GetAsync($"/api/ingestao/precos?jogo={id.Value}"))).EnumerateArray().Single()
+                .GetProperty("mercados").EnumerateArray()
+                .ToDictionary(m => m.GetProperty("mercado").GetString()!, m => (AoVivo: m.GetProperty("aoVivo").GetBoolean(), Aberto: m.GetProperty("aberto").GetBoolean()));
+            mercados["teste-ao-vivo-http:1x2"].Should().Be((true, true));
+            mercados["teste-ao-vivo-http:escanteios"].Should().Be((false, false));
+
+            var futebol = (await ApiFixture.LerAsync(await _api.Http().GetAsync("/api/vitrine/esportes"))).EnumerateArray()
+                .Single(e => e.GetProperty("esporte").GetString() == "futebol");
+            futebol.GetProperty("aoVivo").GetInt32().Should().BeGreaterThanOrEqualTo(1);
+        }
+        finally
+        {
+            book.RemoverJogo(id);
+        }
     }
 
     [Fact]

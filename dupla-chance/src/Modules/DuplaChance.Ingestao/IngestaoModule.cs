@@ -187,10 +187,16 @@ public sealed class IngestaoModule : IModule
                 // vivo nunca e registrado aqui (so no ramo simulado): os jogos ao vivo sao reais.
                 if (opcoesOi.WebSocket)
                 {
-                    services.AddSingleton(sp => new ProcessadorAoVivo(
-                        sp.GetRequiredService<PriceBook>(), sp.GetRequiredService<FonteResultados>(), sp.GetRequiredService<IPrecificador>(),
-                        sp.GetRequiredService<IOptions<OddsApiIoOpcoes>>().Value, sp.GetRequiredService<TimeProvider>(),
-                        sp.GetRequiredService<ILoggerFactory>().CreateLogger<ProcessadorAoVivo>()));
+                    services.AddSingleton(sp =>
+                    {
+                        var proc = new ProcessadorAoVivo(
+                            sp.GetRequiredService<PriceBook>(), sp.GetRequiredService<FonteResultados>(), sp.GetRequiredService<IPrecificador>(),
+                            sp.GetRequiredService<IOptions<OddsApiIoOpcoes>>().Value, sp.GetRequiredService<TimeProvider>(),
+                            sp.GetRequiredService<ILoggerFactory>().CreateLogger<ProcessadorAoVivo>());
+                        // Placar/relogio/status vao para o SSE (evento "aovivo"), junto com as odds do book.
+                        proc.EstadoMudou += sp.GetRequiredService<BarramentoPrecos>().PublicarAoVivo;
+                        return proc;
+                    });
                     services.AddSingleton<IEstadoAoVivo>(sp => sp.GetRequiredService<ProcessadorAoVivo>());
                     services.AddSingleton<Func<IConexaoWs>>(_ => () => new ConexaoWsCliente());
                     services.AddHostedService(sp => new OddsApiIoAoVivo(
@@ -268,7 +274,7 @@ public sealed class IngestaoModule : IModule
         // Filtros opcionais (aditivos; sem nenhum = o board inteiro, como antes): esporte, liga (id do catalogo), jogo
         // (repetivel), destaque (os jogos em destaque do esporte, regra do CatalogoVitrine), limite/offset (paginacao).
         endpoints.MapGet("/api/ingestao/precos", Ok<List<PrecosJogoResposta>> (HttpContext http, PrecosPublicados publicados, Vitrine.CatalogoVitrine catalogo, IServiceProvider sp,
-            string? esporte, string? liga, [Microsoft.AspNetCore.Mvc.FromQuery] string[]? jogo, bool? destaque, int? limite, int? offset) =>
+            string? esporte, string? liga, [Microsoft.AspNetCore.Mvc.FromQuery] string[]? jogo, bool? destaque, int? limite, int? offset, bool? aoVivo) =>
         {
             // Lista pronta do ciclo (sem copiar o book por request); aqui so filtra, pagina e poe o ao vivo.
             IEnumerable<PrecosPublicados.JogoPublicado> jogos = publicados.Jogos();
@@ -279,6 +285,9 @@ public sealed class IngestaoModule : IModule
             }
             if (!string.IsNullOrWhiteSpace(esporte)) jogos = jogos.Where(j => j.Esporte == esporte);
             if (!string.IsNullOrWhiteSpace(liga)) jogos = jogos.Where(j => j.LigaId == liga);
+            // aoVivo=true: so os jogos em andamento (pagina "Ao vivo").
+            if (aoVivo == true)
+                jogos = jogos.Where(j => j.Resposta.Status is nameof(FixtureStatus.Live) or nameof(FixtureStatus.Suspended));
             if (destaque == true)
             {
                 var ids = catalogo.Destaque(string.IsNullOrWhiteSpace(esporte) ? Esportes.Futebol : esporte, Math.Clamp(limite ?? 6, 1, 50)).ToHashSet();
@@ -288,9 +297,9 @@ public sealed class IngestaoModule : IModule
             if (limite is > 0) jogos = jogos.Take(Math.Min(limite.Value, 1000));
             // Ao vivo real (odds-api.io WS): placar e relogio; null sem o WebSocket ou fora do ao vivo. Muda fora do
             // ciclo do book: entra por request, so nos jogos da resposta.
-            var aoVivo = sp.GetService<IEstadoAoVivo>();
+            var estado = sp.GetService<IEstadoAoVivo>();
             var lista = jogos.Select(j =>
-                aoVivo?.Obter(j.Id) is { } av
+                estado?.Obter(j.Id) is { } av
                     ? j.Resposta with { AoVivo = new AoVivoResposta(av.PlacarCasa, av.PlacarFora, av.Minuto, av.SegundosJogados, av.RelogioRodando, av.Suspenso) }
                     : j.Resposta).ToList();
             // Jogo ao vivo na resposta: nada de cache de borda (odds mudam a cada lance). So pre-jogo vai para a CDN.
@@ -312,7 +321,7 @@ public sealed class IngestaoModule : IModule
 
         // Catalogo da vitrine (publico), por ciclo do book: menu de esportes, landing por esporte, ligas e busca.
         endpoints.MapGet("/api/vitrine/esportes", Ok<List<EsporteResposta>> (Vitrine.CatalogoVitrine catalogo) =>
-                TypedResults.Ok(catalogo.Contagens().Select(c => new EsporteResposta(c.Key, c.Value)).ToList()))
+                TypedResults.Ok(catalogo.Contagens().Select(c => new EsporteResposta(c.Key, c.Value, catalogo.AoVivo(c.Key))).ToList()))
             .CacheavelNaBorda()
             .AllowAnonymous()
             .WithTags("Vitrine");

@@ -96,6 +96,8 @@ O `ASPNETCORE_ENVIRONMENT=Production` já vem na imagem.
 | `Feed__OddsApiIo__MaxIdadeOddAoVivoSegundos` | `180` | odd ao vivo mais velha que isto fecha o mercado até a próxima atualização |
 | `Feed__OddsApiIo__MaxIdadeOddPreJogoMinutos` | `0` (sem teto) | pré-jogo (REST): a presença do mercado na resposta vale como preço atual (o `updatedAt` do feed é a hora da última **mudança** de preço, não uma confirmação). `> 0` impõe um teto de idade. Substitui `Feed__OddsApiIo__MaxIdadeOddMinutos` (ignorada) |
 | `Feed__OddsApiIo__ReconexaoInicialSegundos` / `__ReconexaoMaximaSegundos` | `2` / `60` | backoff de reconexão do WS (429 respeita o `Retry-After`; 1013 ≥ 5 s) |
+| `Feed__OddsApiIo__IntervaloMinimoConexaoSegundos` | `60` | mínimo entre duas aberturas de conexão do WS (1 nova/min; abaixo de 60 vale 60) |
+| `Feed__OddsApiIo__MercadosAoVivo` | `ML,Double Chance,Both Teams To Score,Totals,Spread,European Handicap,Totals (Games),Spread (Games)` | filtro `markets` do WS: os principais do ao vivo, cruzados com os mercados ativos (vazio = todos os ativos) |
 | `Feed__OddsApiIo__VarreduraAoVivoSegundos` | `300` | rebusca de placar/status por `GET /events` (score/status não têm replay) |
 | `Feed__OddsApiIo__LiquidacaoExterna` | `true` | escanteios/cartões ofertados (margem exótica) e liquidados pelo `POST /settlements/grade`; `false` = nem são ofertados |
 | `Feed__OddsApiIo__Props` | `false` | Player Props (NBA/NFL) — mapeáveis, desligados por padrão |

@@ -60,11 +60,14 @@ public sealed record PernaTurbinadaResposta(string Jogo, string Mercado, string 
 /// </summary>
 public sealed record AoVivoResposta(int? PlacarCasa, int? PlacarFora, int? Minuto, int? SegundosJogados, bool? RelogioRodando, bool Suspenso);
 
+/// <param name="AoVivo">Mercado precificado ao vivo (pode suspender e reabrir). false = pre-jogo: num jogo ao vivo ele
+/// fica fechado para sempre (o front o esconde).</param>
 public sealed record PrecosMercadoResposta(
     string Mercado,
     string Nome,
     bool Aberto,
-    IReadOnlyList<PrecosSelecaoResposta> Selecoes);
+    IReadOnlyList<PrecosSelecaoResposta> Selecoes,
+    bool AoVivo = false);
 
 /// <summary>Odd, estado e versao sao nulos quando a selecao nao tem preco no book.</summary>
 public sealed record PrecosSelecaoResposta(
@@ -92,7 +95,8 @@ public sealed record CotacaoCriarApostaResposta(
 }
 
 /// <summary>Esporte do menu: Quantidade = 0 fica "em breve" no front.</summary>
-public sealed record EsporteResposta(string Esporte, int Quantidade);
+/// <summary>Jogos do esporte no book; AoVivo = quantos estao em andamento agora (menu "Ao vivo").</summary>
+public sealed record EsporteResposta(string Esporte, int Quantidade, int AoVivo = 0);
 
 /// <summary>Liga para navegar. Id vai em /api/ingestao/precos?liga= (sport_key, ou "liga:{pais}|{liga}" sem ele).</summary>
 public sealed record LigaResposta(string Id, string Nome, string? Pais, string? LogoUrl, string Esporte, int Quantidade);

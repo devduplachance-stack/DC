@@ -224,6 +224,68 @@ public sealed class AoVivoTests : IAsyncLifetime, IDisposable
         _espera.Esperas.Should().BeEmpty();
     }
 
+    // ---------- cashout ao vivo ----------
+
+    private CashoutService Cashout() => new(
+        _bancoBilhetes.Db, new PriceBookOddsPort(_book, new AjusteOddsFixo()), _carteira, _relogio, new TravaLiquidacao(),
+        Options.Create(new CashoutOpcoes { Margem = 0.06m }), espera: _espera,
+        aceite: Options.Create(new AceiteOpcoes { AtrasoAceiteAoVivoSegundos = 2 }));
+
+    private Guid ApostaAoVivoAceita()
+    {
+        PorAoVivo("fla-cor", "fla-cor:1x2");
+        var r = _aceitacao.Apostar(Aposta("req-co", ("fla-cor:1x2:casa", 1.85m)));
+        r.Status.Should().Be(PlacementStatus.Aceita);
+        _espera.Esperas.Clear();
+        return r.BetId!.Value.Value;
+    }
+
+    [Fact]
+    public void Cashout_ao_vivo_cota_pela_odd_ao_vivo_e_espera_o_atraso_antes_de_pagar()
+    {
+        var bilhete = ApostaAoVivoAceita();
+        var cashout = Cashout();
+        var antes = cashout.Cotar(bilhete, _cliente.Value)!;
+        antes.Disponivel.Should().BeTrue();
+
+        // A odd ao vivo encurtou (gol do mandante): a cotacao acompanha.
+        MudarOdd("fla-cor:1x2:casa", 1.30m);
+        var agora = cashout.Cotar(bilhete, _cliente.Value)!;
+        agora.Valor.Should().BeGreaterThan(antes.Valor!.Value);
+
+        var r = cashout.Executar(bilhete, _cliente.Value, agora.Valor!.Value, agora.Versao);
+
+        r!.Executado.Should().BeTrue();
+        _espera.Esperas.Should().Equal(TimeSpan.FromSeconds(2));
+    }
+
+    [Fact]
+    public void Cashout_ao_vivo_com_odd_mexendo_durante_o_atraso_recusa_com_valor_mudou()
+    {
+        var bilhete = ApostaAoVivoAceita();
+        var cashout = Cashout();
+        var cot = cashout.Cotar(bilhete, _cliente.Value)!;
+        _espera.Durante = () => MudarOdd("fla-cor:1x2:casa", 1.40m);
+
+        var r = cashout.Executar(bilhete, _cliente.Value, cot.Valor!.Value, cot.Versao);
+
+        r!.Executado.Should().BeFalse();
+        r.Motivo.Should().Be(CashoutService.MotivoValorMudou);
+        r.NovaCotacao!.Valor.Should().NotBe(cot.Valor);
+    }
+
+    [Fact]
+    public void Cashout_ao_vivo_com_mercado_suspenso_fica_indisponivel()
+    {
+        var bilhete = ApostaAoVivoAceita();
+        Suspender("fla-cor:1x2");
+
+        var cot = Cashout().Cotar(bilhete, _cliente.Value)!;
+
+        cot.Disponivel.Should().BeFalse();
+        cot.Motivo.Should().Be("mercado suspenso");
+    }
+
     [Fact]
     public void Mercado_pre_jogo_de_jogo_ao_vivo_continua_recusando_pelo_inicio()
     {

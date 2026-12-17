@@ -205,15 +205,34 @@ public sealed class PriceBook
     {
         HashSet<MarketId>? mercadosIgnorados = null;
         HashSet<SelectionId>? selecoesIgnoradas = null;
-        if (_encerrados.Count > 0)
+        // Ao vivo manda: um lote pre-jogo (REST, retrato em cache) de jogo que ja comecou nunca troca um mercado AO VIVO
+        // por um pre-jogo de mesmo id, nem as selecoes/precos dele. Inicio adiado para o futuro (o pre-jogo voltou a
+        // valer) passa. Jogo encerrado: nada entra.
+        var inicioLote = lote.Jogos.GroupBy(j => j.Id).ToDictionary(g => g.Key, g => g.Last().Inicio);
+        bool JaComecou(FixtureId jogo) =>
+            (inicioLote.TryGetValue(jogo, out var i) ? i : _jogos.TryGetValue(jogo, out var j) ? j.Inicio : DateTimeOffset.MinValue) <= agora;
+        if (_encerrados.Count > 0 || lote.Mercados.Any(m => !m.AoVivo))
         {
-            mercadosIgnorados = lote.Mercados.Where(m => _encerrados.Contains(m.FixtureId)).Select(m => m.Id).ToHashSet();
-            selecoesIgnoradas = lote.Selecoes.Where(x => mercadosIgnorados.Contains(x.MarketId)).Select(x => x.Id).ToHashSet();
+            mercadosIgnorados = lote.Mercados
+                .Where(m => _encerrados.Contains(m.FixtureId)
+                            || (!m.AoVivo && _mercados.TryGetValue(m.Id, out var atual) && atual.AoVivo && JaComecou(m.FixtureId)))
+                .Select(m => m.Id).ToHashSet();
+            selecoesIgnoradas = mercadosIgnorados.Count == 0
+                ? null
+                : lote.Selecoes.Where(x => mercadosIgnorados.Contains(x.MarketId)).Select(x => x.Id).ToHashSet();
+            if (mercadosIgnorados.Count == 0) mercadosIgnorados = null;
         }
 
         foreach (var j in lote.Jogos)
-            if (!_encerrados.Contains(j.Id))
-                _jogos[j.Id] = j;
+        {
+            if (_encerrados.Contains(j.Id)) continue;
+            // O pre-jogo (Scheduled, inicio ja passado) nao rebaixa um jogo que o ao vivo ja marcou como Live/Suspended:
+            // so o ao vivo (ou o fim) muda esse status. Metadados (nomes, liga, inicio) seguem vindo do lote.
+            _jogos[j.Id] = j.Status == FixtureStatus.Scheduled && j.Inicio <= agora && _jogos.TryGetValue(j.Id, out var atual)
+                           && atual.Status is FixtureStatus.Live or FixtureStatus.Suspended
+                ? j with { Status = atual.Status }
+                : j;
+        }
         foreach (var m in lote.Mercados)
         {
             if (mercadosIgnorados?.Contains(m.Id) == true) continue;

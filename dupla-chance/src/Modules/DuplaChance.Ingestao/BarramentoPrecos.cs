@@ -5,7 +5,7 @@ using DuplaChance.Shared.Contracts;
 namespace DuplaChance.Ingestao;
 
 /// <summary>Um evento do canal de tempo real (um por mudanca). Id = "{epoca}-{seq}".</summary>
-/// <param name="Tipo">selecao | mercado | catalogo | recarregar (ver BarramentoPrecos).</param>
+/// <param name="Tipo">selecao | mercado | catalogo | recarregar | aovivo (ver BarramentoPrecos).</param>
 public sealed record EventoPreco(string Id, long Seq, string Tipo, object Dados);
 
 /// <summary>Delta de selecao: a odd OFERTADA (fator global aplicado), a mesma de /api/ingestao/precos e do aceite.</summary>
@@ -13,6 +13,13 @@ public sealed record EventoSelecaoResposta(string Selecao, string Mercado, strin
 
 /// <summary>Mercado abriu ou fechou (suspenso, jogo comecou/encerrou).</summary>
 public sealed record EventoMercadoResposta(string Mercado, string Jogo, bool Aberto);
+
+/// <summary>
+/// Placar/relogio/status de um jogo ao vivo (odds-api.io WS). SegundosJogados e o relogio no momento do evento: com
+/// RelogioRodando o cliente conta para frente sozinho. Status: live | settled | cancelled (fim: o jogo sai do ao vivo).
+/// </summary>
+public sealed record EventoAoVivoResposta(
+    string Jogo, string Status, int? PlacarCasa, int? PlacarFora, int? Minuto, int? SegundosJogados, bool? RelogioRodando, bool Suspenso);
 
 /// <summary>Sem dados: o cliente recarrega /api/ingestao/precos (catalogo mudou, ou perdeu eventos).</summary>
 public sealed record EventoRecarregarResposta(string Motivo);
@@ -41,6 +48,7 @@ public sealed class BarramentoPrecos
     public const string TipoMercado = "mercado";
     public const string TipoCatalogo = "catalogo";
     public const string TipoRecarregar = "recarregar";
+    public const string TipoAoVivo = "aovivo";
 
     private readonly PriceBookOddsPort _odds;
     private readonly object _trava = new();
@@ -137,6 +145,13 @@ public sealed class BarramentoPrecos
             if (delta.CatalogoMudou)
                 Emitir(TipoCatalogo, new EventoRecarregarResposta("catálogo mudou"));
         }
+    }
+
+    /// <summary>Placar/relogio/status ao vivo (fora do book: vem do ProcessadorAoVivo).</summary>
+    public void PublicarAoVivo(EventoAoVivoResposta evento)
+    {
+        lock (_trava)
+            Emitir(TipoAoVivo, evento);
     }
 
     private void Emitir(string tipo, object dados)

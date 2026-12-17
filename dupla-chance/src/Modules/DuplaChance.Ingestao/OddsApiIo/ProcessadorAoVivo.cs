@@ -60,6 +60,12 @@ public sealed class ProcessadorAoVivo : IEstadoAoVivo
     private bool _conectouComLastSeq;
     private long? _lastSeq;
 
+    /// <summary>
+    /// Placar, relogio ou status de um jogo mudou (para o SSE "aovivo"). Disparado sob a trava do processador; quem
+    /// assina so enfileira (BarramentoPrecos.PublicarAoVivo).
+    /// </summary>
+    public event Action<EventoAoVivoResposta>? EstadoMudou;
+
     private sealed class EstadoEvento
     {
         public required long Id;
@@ -71,6 +77,7 @@ public sealed class ProcessadorAoVivo : IEstadoAoVivo
         public long? SuspensoDesde; // timestamp (s) do placar que suspendeu
         public readonly Dictionary<MarketId, Market> Publicados = new();
         public bool Encerrado;
+        public EventoAoVivoResposta? Notificado;
     }
 
     public ProcessadorAoVivo(
@@ -134,6 +141,7 @@ public sealed class ProcessadorAoVivo : IEstadoAoVivo
             if (ev.Scores is not null) e.Placar = ev.Scores;
             if (RelogioPartida.De(ev.Clock, _relogio.GetUtcNow()) is { } r) e.Relogio = r;
             AplicarStatus(e, ev.Status, ev.ReplacedBy);
+            Notificar(e);
         }
     }
 
@@ -191,6 +199,7 @@ public sealed class ProcessadorAoVivo : IEstadoAoVivo
                             es.Id, Texto(antes), Texto(PlacarCorrente(es)));
                         Remapear(es);
                     }
+                    Notificar(es);
                     return Ok(tipo);
 
                 case "status":
@@ -208,11 +217,15 @@ public sealed class ProcessadorAoVivo : IEstadoAoVivo
                     if (m.Date is { } d && est.Jogo is not null) est.Jogo = est.Jogo with { Inicio = d };
                     if (RelogioPartida.De(m.Clock, _relogio.GetUtcNow()) is { } rst) est.Relogio = rst;
                     AplicarStatus(est, m.Status, m.ReplacedBy);
+                    Notificar(est);
                     return Ok(tipo);
 
                 case "clock":
                     if (m!.Id is { } idc && _eventos.TryGetValue(idc, out var ec) && RelogioPartida.De(m.Clock, _relogio.GetUtcNow()) is { } rc)
+                    {
                         ec.Relogio = rc;
+                        Notificar(ec);
+                    }
                     return Ok(tipo);
 
                 case "resync_required":
@@ -345,6 +358,7 @@ public sealed class ProcessadorAoVivo : IEstadoAoVivo
         foreach (var mk in mercados) e.Publicados[mk.Id] = mk;
         foreach (var mk in sumidos) e.Publicados[mk.Id] = mk;
         _book.Atualizar(new LoteOdds([jogo], mercados.Concat(sumidos).ToList(), selecoes, precosNovos), agora);
+        Notificar(e);
         foreach (var a in ancoras)
             _log.LogDebug("odds-api.io WS: {Mercado} ancorado por {Fonte} (tier {Tier})", a.Mercado.Value, a.Fonte, a.Tier);
     }
@@ -369,4 +383,24 @@ public sealed class ProcessadorAoVivo : IEstadoAoVivo
     }
 
     private static ResultadoMensagemWs Ok(string tipo) => new(tipo, AcaoWs.Nenhuma, []);
+
+    /// <summary>Avisa o SSE se o retrato visivel (placar, minuto, relogio, suspensao, status) mudou.</summary>
+    private void Notificar(EstadoEvento e)
+    {
+        if (e.Jogo is null || e.Status is null) return;
+        var agora = _relogio.GetUtcNow();
+        var placar = PlacarCorrente(e);
+        var ev = new EventoAoVivoResposta(e.Jogo.Id.Value, e.Status, placar?.Casa, placar?.Fora, e.Relogio?.MinutoAgora(agora),
+            e.Relogio?.SegundosAgora(agora), e.Relogio?.Rodando, e.SuspensoDesde is not null);
+        if (ev == e.Notificado) return;
+        e.Notificado = ev;
+        try
+        {
+            EstadoMudou?.Invoke(ev);
+        }
+        catch (Exception ex)
+        {
+            _log.LogWarning(ex, "odds-api.io WS: falha ao publicar o estado ao vivo de {Jogo}", e.Id);
+        }
+    }
 }

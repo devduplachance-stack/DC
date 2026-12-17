@@ -80,7 +80,8 @@ public sealed class PrecosPublicados
             {
                 var p = _odds.Ofertar(s.Preco);
                 return new PrecosSelecaoResposta(s.Selecao.Id.Value, s.Selecao.Rotulo, p?.Odd, p?.Estado.ToString(), p?.Version);
-            }).ToList())).ToList(),
+            }).ToList(),
+            m.Mercado.AoVivo)).ToList(),
         j.Jogo.Liga,
         j.Jogo.Pais,
         j.Jogo.Rodada,

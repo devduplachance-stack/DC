@@ -36,6 +36,23 @@ public sealed class OddsApiIoOpcoes
 
     public double ReconexaoMaximaSegundos { get; set; } = 60;
 
+    /// <summary>
+    /// Minimo entre duas aberturas de conexao do WebSocket (o odds-api.io aceita 1 conexao nova/min; mais que isso
+    /// = HTTP 429). Vale para toda reconexao (queda, resync, 1000/1012): o backoff de <see cref="ReconexaoInicialSegundos"/>
+    /// so cresce a partir dai. Minimo 60.
+    /// </summary>
+    public double IntervaloMinimoConexaoSegundos { get; set; } = 60;
+
+    /// <summary>
+    /// Mercados pedidos no WebSocket (filtro markets): os principais do ao vivo, separados por virgula, cruzados com os
+    /// mercados ativos dos esportes (ver <see cref="MercadosAtivos"/>; max 40). A cauda pre-jogo (escanteios, cartoes,
+    /// props, tempos) nao vai para o ao vivo. Vazio = todos os ativos.
+    /// </summary>
+    public string MercadosAoVivo { get; set; } = MercadosAoVivoPadrao;
+
+    public const string MercadosAoVivoPadrao =
+        "ML,Double Chance,Both Teams To Score,Totals,Spread,European Handicap,Totals (Games),Spread (Games)";
+
     /// <summary>A cada quanto rebuscar placar/status dos jogos acompanhados por GET /events (score/status nao sao replayados).</summary>
     public int VarreduraAoVivoSegundos { get; set; } = 300;
 

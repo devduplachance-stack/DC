@@ -305,6 +305,119 @@ public sealed class OddsApiIoAoVivoTests
         ws.Options.CollectHttpResponseDetails.Should().BeTrue("para ler status e Retry-After de uma recusa (429)");
     }
 
+    // ---------- SSE do placar/relogio/status ----------
+
+    private const string Gol = """{"type":"score","id":"63017989","timestamp":TS,"scores":{"home":1,"away":0,"periods":{"p1":{"home":1,"away":0}}},"clock":{"minute":38,"playedSeconds":2250,"period":1,"running":true}}""";
+
+    [Fact]
+    public void Placar_relogio_e_status_vao_para_o_SSE_como_evento_aovivo()
+    {
+        var c = new Cena();
+        var barramento = new BarramentoPrecos(c.Book, new PriceBookOddsPort(c.Book, new AjusteOddsFixo()), new AjusteOddsFixo());
+        c.Proc.EstadoMudou += barramento.PublicarAoVivo;
+        using var sse = barramento.Assinar();
+        c.P(Odds("created", "Bet365", 1, "1.85", "3.25", "4.20"));
+
+        c.P(Gol.Replace("TS", (Ts + 5).ToString()));
+        c.P($$$"""{"type":"clock","id":"{{{Id}}}","clock":{"minute":45,"playedSeconds":2700,"period":1,"running":false,"statusDetail":"HT"}}""");
+        c.P("""{"type":"status","id":"63017989","status":"settled","scores":{"home":2,"away":0,"periods":{"ft":{"home":2,"away":0}}}}""");
+
+        var aoVivo = new List<EventoAoVivoResposta>();
+        while (sse.Leitor.TryRead(out var e))
+            if (e.Tipo == BarramentoPrecos.TipoAoVivo)
+                aoVivo.Add((EventoAoVivoResposta)e.Dados);
+
+        aoVivo.Should().Contain(e => e.Jogo == Jogo.Value && e.PlacarCasa == 1 && e.PlacarFora == 0 && e.Minuto == 38 && e.Suspenso && e.Status == "live",
+            "o gol sai no SSE com o mercado suspenso");
+        aoVivo.Should().Contain(e => e.SegundosJogados == 2700 && e.RelogioRodando == false, "o relogio parado (intervalo) tambem");
+        aoVivo.Last().Should().Match<EventoAoVivoResposta>(e => e.Status == "settled" && e.PlacarCasa == 2,
+            "o fim tira o jogo do ao vivo no front");
+    }
+
+    [Fact]
+    public void Mesmo_estado_nao_repete_evento_aovivo()
+    {
+        var c = new Cena();
+        var eventos = new List<EventoAoVivoResposta>();
+        c.Proc.EstadoMudou += eventos.Add;
+        c.P(Odds("created", "Bet365", 1, "1.85", "3.25", "4.20"));
+        var n = eventos.Count;
+
+        c.P(Odds("updated", "Bet365", 2, "1.70", "3.40", "4.80")); // so odd: o placar/relogio nao mudou
+
+        eventos.Should().HaveCount(n);
+    }
+
+    // ---------- transicao pre-jogo -> ao vivo ----------
+
+    [Fact]
+    public void Pre_jogo_vira_ao_vivo_e_o_REST_em_cache_nao_desfaz_o_ao_vivo_ate_o_fim()
+    {
+        // Retrato pre-jogo (o que o REST poria): o mesmo jogo Scheduled e os mesmos ids de mercado, sem AoVivo.
+        var molde = new Cena();
+        molde.P(Odds("created", "Bet365", 1, "1.85", "3.25", "4.20"));
+        var jm = molde.NoBook!;
+        LoteOdds PreJogo(int versao) => new(
+            [jm.Jogo with { Status = FixtureStatus.Scheduled, Inicio = Agora.AddMinutes(10) }],
+            jm.Mercados.Select(m => m.Mercado with { AoVivo = false, Estado = PriceState.Open }).ToList(),
+            jm.Mercados.SelectMany(m => m.Selecoes).Select(x => x.Selecao).ToList(),
+            jm.Mercados.SelectMany(m => m.Selecoes).Select(x => x.Preco! with { Odd = 9.99m, Version = versao }).ToList());
+
+        var c = new Cena(semear: false);
+        c.Book.Reconciliar(PreJogo(1), Agora);
+        c.NoBook!.Jogo.Status.Should().Be(FixtureStatus.Scheduled);
+        c.NoBook.Mercados.Should().OnlyContain(m => !m.Mercado.AoVivo && m.Aberto, "antes do inicio: board do REST");
+
+        // Comecou: o /events live semeia e o WS traz as odds ao vivo.
+        c.Relogio.Agora = Agora.AddMinutes(11);
+        c.Proc.Semear(Evento("live", """{"home":0,"away":0,"periods":{}}"""), Epl);
+        var inicio = Agora.AddMinutes(11);
+        c.P(Odds("created", "Bet365", 2, "1.85", "3.25", "4.20", ts: inicio.ToUnixTimeSeconds(), atualizado: inicio));
+        c.NoBook!.Jogo.Status.Should().Be(FixtureStatus.Live);
+        c.Aberto("1x2").Should().BeTrue();
+        c.NoBook.Mercados.Single(m => m.Mercado.Tipo == "1x2").Mercado.AoVivo.Should().BeTrue();
+        var oddAoVivo = c.Preco("1x2:casa")!.Odd;
+
+        // O ciclo REST ainda manda o retrato pre-jogo em cache: nao rebaixa o jogo nem troca o board ao vivo.
+        c.Book.Reconciliar(PreJogo(99), c.Relogio.Agora);
+        c.NoBook!.Jogo.Status.Should().Be(FixtureStatus.Live);
+        c.NoBook.Mercados.Single(m => m.Mercado.Tipo == "1x2").Mercado.AoVivo.Should().BeTrue();
+        c.Preco("1x2:casa")!.Odd.Should().Be(oddAoVivo);
+        c.Aberto("1x2").Should().BeTrue();
+
+        // Fim: liquida pelo placar e sai do book.
+        c.P("""{"type":"status","id":"63017989","status":"settled","scores":{"home":2,"away":1,"periods":{"ft":{"home":2,"away":1}}}}""");
+        c.Fins.Should().ContainSingle(f => f.JogoId == Jogo && f.PlacarCasa == 2 && f.PlacarFora == 1);
+        c.Aberto("1x2").Should().BeFalse();
+    }
+
+    [Fact]
+    public void Mercado_suspenso_ao_vivo_continua_no_book_fechado()
+    {
+        var c = new Cena();
+        c.P(Odds("created", "Bet365", 1, "1.85", "3.25", "4.20"));
+        c.P($$$"""{"type":"no_markets","seq":2,"timestamp":{{{Ts}}},"id":"{{{Id}}}","bookie":"Bet365","markets":[]}""");
+
+        var mk = c.NoBook!.Mercados.Single(m => m.Mercado.Tipo == "1x2");
+        mk.Aberto.Should().BeFalse("suspenso: nao aceita aposta");
+        mk.Mercado.Estado.Should().Be(PriceState.Suspended, "mas nao some da tela");
+    }
+
+    // ---------- reconexao: no maximo 1 por minuto ----------
+
+    [Theory]
+    [InlineData(2, 10, 50)]   // 1000/1012 (2 s) depois de 10 s conectado: espera ate fechar o minuto
+    [InlineData(2, 300, 2)]   // conexao longa: o minuto ja passou, vale o backoff
+    [InlineData(120, 5, 120)] // backoff/Retry-After maior: fica
+    public void Reconexao_respeita_no_maximo_uma_conexao_nova_por_minuto(double atraso, double conectadoPor, double esperado)
+        => OddsApiIoAoVivo.ComIntervaloMinimo(TimeSpan.FromSeconds(atraso), Agora, Agora.AddSeconds(conectadoPor), new OddsApiIoOpcoes())
+            .TotalSeconds.Should().Be(esperado);
+
+    [Fact]
+    public void Intervalo_minimo_configurado_abaixo_de_60_vale_60()
+        => OddsApiIoAoVivo.ComIntervaloMinimo(TimeSpan.FromSeconds(2), Agora, Agora, new OddsApiIoOpcoes { IntervaloMinimoConexaoSegundos = 5 })
+            .TotalSeconds.Should().Be(60);
+
     // ---------- laco da conexao (fakes de REST e de WebSocket) ----------
 
     [Fact]
@@ -320,7 +433,7 @@ public sealed class OddsApiIoAoVivoTests
         var q = ws.Uri!.Query;
         Param(q, "apiKey").Should().Be(Chave);
         Param(q, "channels").Should().Be("odds,scores,status");
-        Param(q, "markets").Should().Be("ML,Double Chance,Both Teams To Score,Totals,Spread,European Handicap,Corners Totals,Corners Spread,Bookings Totals,Bookings Spread,ML HT,Totals HT,ML 2H,Totals 2H,Both Teams To Score HT,Half Time / Full Time");
+        Param(q, "markets").Should().Be("ML,Double Chance,Both Teams To Score,Totals,Spread,European Handicap", "so os principais do ao vivo: a cauda pre-jogo fica de fora");
         Param(q, "sport").Should().Be("football,basketball,american-football", "por esporte: todas as ligas ao vivo");
         Param(q, "leagues").Should().BeNull("sem filtro de ligas (e sem o teto de 20)");
         Param(q, "status").Should().Be("live");
@@ -446,6 +559,33 @@ public sealed class OddsApiIoAoVivoTests
     private static List<string> Hosted(IServiceCollection sp)
         => sp.Where(d => d.ServiceType == typeof(IHostedService))
             .Select(d => d.ImplementationType?.Name ?? d.ImplementationFactory?.Method.ReturnType.Name ?? "?").ToList();
+
+    [Fact]
+    public async Task Laco_reconecta_no_maximo_uma_vez_por_minuto_e_rebusca_o_placar_a_cada_conexao()
+    {
+        var c = new Cena(semear: false);
+        var rest = new RestFalso();
+        var esperas = new List<TimeSpan>();
+        using var fim = new CancellationTokenSource();
+        var opcoes = Options.Create(c.Opcoes);
+        var servico = new OddsApiIoAoVivo(new OddsApiIoClient(rest, opcoes, c.Relogio, (_, _) => Task.CompletedTask), c.Proc,
+            () => new WsFalso(Welcome), opcoes, c.Relogio, NullLogger<OddsApiIoAoVivo>.Instance,
+            esperar: (t, _) =>
+            {
+                esperas.Add(t);
+                c.Relogio.Agora += t;
+                if (esperas.Count == 3) fim.Cancel();
+                return Task.CompletedTask;
+            });
+
+        await servico.StartAsync(fim.Token);
+        await servico.ExecuteTask!;
+
+        // Servidor fecha com 1000 logo depois do welcome (2 s de backoff): mesmo assim, 1 conexao nova por minuto.
+        esperas.Should().HaveCount(3).And.OnlyContain(t => t >= TimeSpan.FromSeconds(60));
+        // Placar/relogio/status nao sao replayados: cada conexao rebusca /events live.
+        rest.Pedidos.Count(p => p.Rota == "/v3/events" && Param(p.Query, "status") == "live").Should().BeGreaterOrEqualTo(3 * 3);
+    }
 
     private static OddsApiIoAoVivo Servico(Cena c, RestFalso rest, Func<IConexaoWs> ws)
     {
