@@ -37,12 +37,19 @@ public sealed class CarteiraModule : IModule
         services.AddScoped<BloqueioService>();
         services.AddScoped<CreditoService>();
         services.AddScoped<IContaPort, ContaConsulta>();
+        // Jogo responsavel: autoexclusao e limites do proprio cliente; o aceite consulta pela porta.
+        services.Configure<JogoResponsavelOpcoes>(config.GetSection(JogoResponsavelOpcoes.Secao));
+        services.AddScoped<ControleJogoService>();
+        services.AddScoped<IControleJogoPort>(sp => sp.GetRequiredService<ControleJogoService>());
     }
 
     public void MapearEndpoints(IEndpointRouteBuilder endpoints)
     {
         endpoints.MapGet("/api/carteira/status", () => Results.Ok(new { modulo = "Carteira", estado = "stub" }))
                  .WithTags("Carteira");
+
+        // ---- Jogo responsavel (autosservico do cliente: sempre o dono do token) ----
+        MapearJogoResponsavel(endpoints);
 
         // ---- Estado da conta e bloqueio manual (nao sao so de dev) ----
 
@@ -239,6 +246,67 @@ public sealed class CarteiraModule : IModule
             if (chave.StartsWith(prefixo, StringComparison.Ordinal) && Guid.TryParse(chave[prefixo.Length..], out var id))
                 return id;
         return null;
+    }
+
+    private static void MapearJogoResponsavel(IEndpointRouteBuilder endpoints)
+    {
+        var grupo = endpoints.MapGroup("/api/carteira/jogo-responsavel")
+            .RequireAuthorization(new AuthorizeAttribute { Roles = Perfis.Cliente })
+            .WithTags("Jogo responsavel");
+
+        grupo.MapGet("", Results<Ok<JogoResponsavelResposta>, ForbidHttpResult>
+            (ClaimsPrincipal usuario, ControleJogoService controles, IPerdaClientePort perdas, TimeProvider relogio) =>
+        {
+            if (usuario.ClientIdDoToken() is not { } cliente) return TypedResults.Forbid();
+            return TypedResults.Ok(Resposta(controles.Ler(cliente), cliente, perdas, relogio.GetUtcNow()));
+        });
+
+        grupo.MapPut("/limites", Results<Ok<JogoResponsavelResposta>, BadRequest<ErroCarteira>, ForbidHttpResult>
+            (LimitesJogoRequest req, ClaimsPrincipal usuario, ControleJogoService controles, IPerdaClientePort perdas, TimeProvider relogio) =>
+        {
+            if (usuario.ClientIdDoToken() is not { } cliente) return TypedResults.Forbid();
+            var agora = relogio.GetUtcNow();
+            try
+            {
+                var c = controles.DefinirLimites(cliente, req.LimitePorAposta, req.LimitePerda, req.PeriodoPerdaDias ?? ControleJogo.PeriodoPerdaPadraoDias, agora);
+                return TypedResults.Ok(Resposta(c, cliente, perdas, agora));
+            }
+            catch (ArgumentException ex)
+            {
+                return TypedResults.BadRequest(new ErroCarteira(ex.Message));
+            }
+        });
+
+        grupo.MapPost("/autoexclusao", Results<Ok<JogoResponsavelResposta>, BadRequest<ErroCarteira>, ForbidHttpResult>
+            (AutoexclusaoRequest req, ClaimsPrincipal usuario, ControleJogoService controles, IPerdaClientePort perdas, TimeProvider relogio) =>
+        {
+            if (usuario.ClientIdDoToken() is not { } cliente) return TypedResults.Forbid();
+            var agora = relogio.GetUtcNow();
+            try
+            {
+                return TypedResults.Ok(Resposta(controles.Autoexcluir(cliente, req.Dias, agora), cliente, perdas, agora));
+            }
+            catch (ArgumentException ex)
+            {
+                return TypedResults.BadRequest(new ErroCarteira(ex.Message));
+            }
+        });
+    }
+
+    private static JogoResponsavelResposta Resposta(ControleJogo? c, Guid cliente, IPerdaClientePort perdas, DateTimeOffset agora)
+    {
+        var (porAposta, perda, periodo) = c?.Efetivos(agora) ?? (null, null, ControleJogo.PeriodoPerdaPadraoDias);
+        var perdaNoPeriodo = perdas.PerdaLiquida(new ClientId(cliente), agora.AddDays(-periodo)).Amount;
+        LimitesPendentesResposta? pendente = c is { PendenteVigoraEm: { } vigora } && vigora > agora
+            ? new LimitesPendentesResposta(
+                c.PendentePorAposta is > 0 ? c.PendentePorAposta : null, c.PendentePorAposta == 0,
+                c.PendentePerda is > 0 ? c.PendentePerda : null, c.PendentePerda == 0,
+                c.PendentePerda is null ? null : c.PendentePeriodoPerdaDias, vigora)
+            : null;
+        return new JogoResponsavelResposta(
+            c?.Autoexcluido(agora) ?? false, c?.Autoexcluido(agora) == true ? c.AutoexcluidoAte : null,
+            porAposta, perda, periodo, perdaNoPeriodo,
+            perda is { } l ? Math.Max(0, l - Math.Max(0, perdaNoPeriodo)) : null, pendente);
     }
 }
 

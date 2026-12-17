@@ -1,10 +1,11 @@
+using Microsoft.EntityFrameworkCore;
 using DuplaChance.Shared.Contracts;
 using DuplaChance.Shared.Domain;
 
 namespace DuplaChance.Orquestrador;
 
 /// <summary>Implementa a porta de leitura dos bilhetes usada pelo fechamento semanal.</summary>
-public sealed class BilheteConsulta : IBilheteConsulta
+public sealed class BilheteConsulta : IBilheteConsulta, IPerdaClientePort
 {
     private readonly OrquestradorDbContext _db;
     public BilheteConsulta(OrquestradorDbContext db) => _db = db;
@@ -36,6 +37,19 @@ public sealed class BilheteConsulta : IBilheteConsulta
     /// </summary>
     public Money ResultadoCasa(DateTimeOffset inicio, DateTimeOffset corte, ClientId? cliente = null)
         => new(Liquidados(cliente, inicio, corte).Sum(b => ResultadoFinanceiro.Casa(b.Valor, b.Retorno)));
+
+    /// <summary>Perda liquida (stake - retorno) dos bilhetes criados depois de 'desde' (jogo responsavel).</summary>
+    public Money PerdaLiquida(ClientId cliente, DateTimeOffset desde) => new(PerdaLiquida(_db, cliente.Value, desde));
+
+    public static decimal PerdaLiquida(OrquestradorDbContext db, Guid cliente, DateTimeOffset desde)
+    {
+        desde = desde.ToUniversalTime();
+        return db.Bilhetes.AsNoTracking()
+            .Where(b => b.ClientId == cliente && b.CriadoEm > desde)
+            .Select(b => new { b.Status, b.ValorPago, b.PremioPotencial, b.Valor })
+            .AsEnumerable()
+            .Sum(b => ResultadoFinanceiro.Casa(b.Valor, ResultadoFinanceiro.Retorno(b.Status, b.ValorPago, b.PremioPotencial)));
+    }
 
     // Soma em memoria: a expressao condicional sobre decimal nao traduz em todo provedor (SQLite).
     private List<(decimal Valor, decimal Retorno)> Liquidados(ClientId? cliente, DateTimeOffset inicio, DateTimeOffset corte)

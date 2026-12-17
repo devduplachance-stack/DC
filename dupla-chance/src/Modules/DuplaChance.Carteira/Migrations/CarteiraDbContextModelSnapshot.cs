@@ -38,6 +38,43 @@ namespace DuplaChance.Carteira.Migrations
                     b.ToTable("conta", (string)null);
                 });
 
+            modelBuilder.Entity("DuplaChance.Carteira.ControleJogo", b =>
+                {
+                    b.Property<Guid>("ClientId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset?>("AtualizadoEm")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTimeOffset?>("AutoexcluidoAte")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<decimal?>("LimitePerda")
+                        .HasColumnType("numeric(18,2)");
+
+                    b.Property<decimal?>("LimitePorAposta")
+                        .HasColumnType("numeric(18,2)");
+
+                    b.Property<decimal?>("PendentePerda")
+                        .HasColumnType("numeric(18,2)");
+
+                    b.Property<int?>("PendentePeriodoPerdaDias")
+                        .HasColumnType("integer");
+
+                    b.Property<decimal?>("PendentePorAposta")
+                        .HasColumnType("numeric(18,2)");
+
+                    b.Property<DateTimeOffset?>("PendenteVigoraEm")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<int>("PeriodoPerdaDias")
+                        .HasColumnType("integer");
+
+                    b.HasKey("ClientId");
+
+                    b.ToTable("controle_jogo", (string)null);
+                });
+
             modelBuilder.Entity("DuplaChance.Carteira.FechamentoSemana", b =>
                 {
                     b.Property<long>("Id")

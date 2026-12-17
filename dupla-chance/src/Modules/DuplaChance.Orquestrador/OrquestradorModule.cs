@@ -51,6 +51,7 @@ public sealed class OrquestradorModule : IModule
         // CLV duravel: grava o fechamento (ultimo preco pre-jogo) no banco quando o jogo comeca.
         services.AddHostedService<CapturaFechamentoClv>();
         services.AddScoped<IBilheteConsulta, BilheteConsulta>();
+        services.AddScoped<IPerdaClientePort, BilheteConsulta>();
     }
 
     public void MapearEndpoints(IEndpointRouteBuilder endpoints)
@@ -99,11 +100,13 @@ public sealed class OrquestradorModule : IModule
         var ambiente = endpoints.ServiceProvider.GetRequiredService<IHostEnvironment>();
 
         // Gerente/Admin: qualquer cliente (clienteId opcional). Cliente: so os proprios, qualquer que
-        // seja o clienteId pedido.
+        // seja o clienteId pedido. Filtros opcionais: status e periodo pela data da aposta (CriadoEm em [de, ate)).
         endpoints.MapGet("/api/bilhetes",
             Results<Ok<List<BilheteResposta>>, BadRequest<ErroOrquestrador>, ForbidHttpResult>
-            (string? status, Guid? clienteId, ClaimsPrincipal usuario, OrquestradorDbContext db) =>
+            (string? status, Guid? clienteId, DateTimeOffset? de, DateTimeOffset? ate, ClaimsPrincipal usuario, OrquestradorDbContext db) =>
         {
+            if (de is { } d0 && ate is { } a0 && a0 <= d0)
+                return TypedResults.BadRequest(new ErroOrquestrador("período inválido: 'ate' deve ser depois de 'de'"));
             var acesso = usuario.FiltroDeCliente(clienteId);
             if (!acesso.Permitido)
                 return TypedResults.Forbid();
@@ -116,6 +119,16 @@ public sealed class OrquestradorModule : IModule
                 if (!Enum.TryParse<StatusBilhete>(status, ignoreCase: true, out var filtro) || !Enum.IsDefined(filtro))
                     return TypedResults.BadRequest(new ErroOrquestrador("status inválido (use Aberto, Ganho, Perdido ou Devolvido)"));
                 consulta = consulta.Where(b => b.Status == filtro);
+            }
+            if (de is { } inicio)
+            {
+                var desde = inicio.ToUniversalTime();
+                consulta = consulta.Where(b => b.CriadoEm >= desde);
+            }
+            if (ate is { } fim)
+            {
+                var antes = fim.ToUniversalTime();
+                consulta = consulta.Where(b => b.CriadoEm < antes);
             }
 
             var bilhetes = consulta.ToList();

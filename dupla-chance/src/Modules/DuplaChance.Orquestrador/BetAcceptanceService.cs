@@ -64,6 +64,7 @@ public sealed class BetAcceptanceService : IBetAcceptanceService
     private readonly IEsperaAceiteAoVivo _espera;
     private readonly ICriarApostaPort? _criarAposta;
     private readonly ITurbinadasPort? _turbinadas;
+    private readonly IControleJogoPort? _controleJogo;
 
     /// <summary>Motivo quando o bilhete nao bate com a oferta (turbinada/sugerida): pernas diferentes, fora de UM bloco same-game.</summary>
     public const string MotivoTurbinadaNaoConfere = "odd turbinada não confere com o bilhete";
@@ -72,8 +73,9 @@ public sealed class BetAcceptanceService : IBetAcceptanceService
         OrquestradorDbContext db, IContaPort contas, IOddsIngestionPort odds, IRiskEvaluator risco,
         IWalletService carteira, TimeProvider relogio,
         IOptions<AceiteOpcoes>? opcoes = null, IEsperaAceiteAoVivo? espera = null, ICriarApostaPort? criarAposta = null,
-        ITurbinadasPort? turbinadas = null)
+        ITurbinadasPort? turbinadas = null, IControleJogoPort? controleJogo = null)
     {
+        _controleJogo = controleJogo;
         _turbinadas = turbinadas;
         _criarAposta = criarAposta;
         _atrasoAoVivo = TimeSpan.FromSeconds(Math.Max(0, (opcoes?.Value ?? new AceiteOpcoes()).AtrasoAceiteAoVivoSegundos));
@@ -115,6 +117,11 @@ public sealed class BetAcceptanceService : IBetAcceptanceService
         // 1) Conta: so a Bloqueada nao aposta.
         if (!_contas.PodeApostar(aposta.Cliente))
             return Recusar("conta bloqueada");
+
+        // 1b) Jogo responsavel (o que o PROPRIO cliente definiu): autoexclusao, limite por aposta e limite de perda.
+        //     Antes de tudo o mais, em todo tipo de bilhete (simples, multipla, Criar Aposta, oferta da casa).
+        if (ChecarJogoResponsavel(aposta) is { } motivoControle)
+            return Recusar(motivoControle);
 
         // Oferta da casa (Odd Turbinada / aposta sugerida): combo same-game de UM jogo. O bilhete tem de ser EXATAMENTE
         // o bloco da oferta (todas as pernas dela, uma chave de bloco so); a odd honrada e a da oferta vigente.
@@ -228,6 +235,40 @@ public sealed class BetAcceptanceService : IBetAcceptanceService
 
         return Gravar(bilhete);
     }
+
+    /// <summary>Inicio fixo dos motivos de jogo responsavel (o front e os testes se apoiam neles).</summary>
+    public const string PrefixoAutoexclusao = "autoexclusão ativa";
+    public const string PrefixoLimitePorAposta = "valor acima do seu limite por aposta";
+    public const string PrefixoLimitePerda = "a aposta ultrapassa seu limite de perda";
+
+    private string? ChecarJogoResponsavel(BetSlipInput aposta)
+    {
+        var agora = _relogio.GetUtcNow();
+        if (_controleJogo?.Obter(aposta.Cliente, agora) is not { } c)
+            return null;
+        if (c.AutoexcluidoAte is { } ate && ate > agora)
+            return $"{PrefixoAutoexclusao} até {DataHoraBrasilia(ate)}: nenhuma aposta é aceita durante a autoexclusão.";
+        var valor = aposta.Valor.Amount;
+        if (c.LimitePorAposta is { } porAposta && valor > porAposta)
+            return $"{PrefixoLimitePorAposta} ({Reais(porAposta)}). Diminua o valor ou ajuste o limite em Minha conta.";
+        if (c.LimitePerda is { } limite)
+        {
+            var perda = Math.Max(0m, BilheteConsulta.PerdaLiquida(_db, aposta.Cliente.Value, agora.AddDays(-c.PeriodoPerdaDias)));
+            if (perda + valor > limite)
+                return $"{PrefixoLimitePerda} de {Reais(limite)} {Periodo(c.PeriodoPerdaDias)} "
+                       + $"(disponível agora: {Reais(Math.Max(0m, limite - perda))}).";
+        }
+        return null;
+    }
+
+    // Brasil sem horario de verao desde 2019: UTC-3 fixo (sem depender do banco de fusos do SO).
+    private static string DataHoraBrasilia(DateTimeOffset instante)
+        => instante.ToOffset(TimeSpan.FromHours(-3)).ToString("dd/MM/yyyy HH:mm", System.Globalization.CultureInfo.InvariantCulture) + " (horário de Brasília)";
+
+    private static string Reais(decimal valor)
+        => "R$ " + valor.ToString("#,##0.00", System.Globalization.CultureInfo.InvariantCulture).Replace(",", "#").Replace(".", ",").Replace("#", ".");
+
+    private static string Periodo(int dias) => dias switch { 1 => "por dia", 7 => "por semana", 30 => "por mês", _ => $"a cada {dias} dias" };
 
     private PlacementResult Gravar(Bilhete bilhete)
     {

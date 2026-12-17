@@ -11,6 +11,7 @@ public sealed class CarteiraDbContext : DbContext
     public DbSet<Pendencia> Pendencias => Set<Pendencia>();
     public DbSet<FechamentoSemana> Fechamentos => Set<FechamentoSemana>();
     public DbSet<RegistroBloqueio> Bloqueios => Set<RegistroBloqueio>();
+    public DbSet<ControleJogo> ControlesJogo => Set<ControleJogo>();
 
     protected override void OnModelCreating(ModelBuilder b)
     {
@@ -50,5 +51,15 @@ public sealed class CarteiraDbContext : DbContext
         r.Property(x => x.Motivo).HasMaxLength(BloqueioService.TamanhoMaximoMotivo);
         r.Property(x => x.UsuarioEmail).HasMaxLength(Seguranca.Ator.TamanhoMaximoEmail);
         r.HasIndex(x => x.ClientId);
+
+        // Jogo responsavel: um registro por cliente (autoexclusao e limites que ELE definiu).
+        var j = b.Entity<ControleJogo>();
+        j.ToTable("controle_jogo");
+        j.HasKey(x => x.ClientId);
+        j.Property(x => x.ClientId).ValueGeneratedNever();
+        j.Property(x => x.LimitePorAposta).HasColumnType("numeric(18,2)");
+        j.Property(x => x.LimitePerda).HasColumnType("numeric(18,2)");
+        j.Property(x => x.PendentePorAposta).HasColumnType("numeric(18,2)");
+        j.Property(x => x.PendentePerda).HasColumnType("numeric(18,2)");
     }
 }

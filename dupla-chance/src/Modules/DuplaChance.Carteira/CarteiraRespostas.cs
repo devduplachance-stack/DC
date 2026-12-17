@@ -65,3 +65,29 @@ public sealed record PendenciaResposta(
 /// do lancamento (aposta, premio ou devolucao), quando houver.
 /// </summary>
 public sealed record LancamentoResposta(long Id, string Tipo, decimal Valor, DateTimeOffset CriadoEm, Guid? BilheteId);
+
+/// <summary>
+/// Jogo responsavel do cliente. Limites null = sem limite. PerdaNoPeriodo: perda liquida (stakes - retornos) na janela
+/// do limite de perda, ate agora; DisponivelNoPeriodo: quanto ainda cabe (null sem limite de perda). Pendente: um
+/// afrouxamento aguardando a espera (null se nao ha).
+/// </summary>
+public sealed record JogoResponsavelResposta(
+    bool Autoexcluido,
+    DateTimeOffset? AutoexcluidoAte,
+    decimal? LimitePorAposta,
+    decimal? LimitePerda,
+    int PeriodoPerdaDias,
+    decimal PerdaNoPeriodo,
+    decimal? DisponivelNoPeriodo,
+    LimitesPendentesResposta? Pendente);
+
+/// <summary>Afrouxamento pendente. Null num campo = sem mudanca; RemoverX = o limite sera retirado.</summary>
+public sealed record LimitesPendentesResposta(
+    decimal? LimitePorAposta, bool RemoverLimitePorAposta, decimal? LimitePerda, bool RemoverLimitePerda, int? PeriodoPerdaDias,
+    DateTimeOffset VigoraEm);
+
+/// <summary>Corpo do PUT /api/carteira/jogo-responsavel/limites. Null = sem limite.</summary>
+public sealed record LimitesJogoRequest(decimal? LimitePorAposta, decimal? LimitePerda, int? PeriodoPerdaDias);
+
+/// <summary>Corpo do POST /api/carteira/jogo-responsavel/autoexclusao: 1, 7 ou 30 dias.</summary>
+public sealed record AutoexclusaoRequest(int Dias);

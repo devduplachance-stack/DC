@@ -74,6 +74,7 @@ O `ASPNETCORE_ENVIRONMENT=Production` já vem na imagem.
 | `Jwt__ValidadeMinutos` | `60` | validade do token |
 | `LimiteLogin__Requisicoes` / `__JanelaSegundos` | `10` / `60` | rate limit do login por IP |
 | `LimiteApostas__Requisicoes` / `__JanelaSegundos` | `20` / `60` | rate limit de `POST /api/apostas` por usuário (sem usuário: por IP); acima, 429 com `Retry-After` |
+| `JogoResponsavel__EsperaAfrouxarHoras` | `24` | jogo responsável: aumentar/remover um limite do cliente só vale depois desta espera (apertar vale na hora) |
 | `CacheBorda__SMaxAgeSegundos` / `__StaleWhileRevalidateSegundos` | `30` / `60` | cache na CDN da Vercel (via proxy `/borda` do front) dos GETs públicos e iguais para todos: vitrine, catálogo, busca, sugerida e `/precos` **sem jogo ao vivo**. Tudo o mais na API sai `no-store` (ao vivo, SSE, bilhete, conta, apostas, gestão). `0` desliga |
 | `Liquidacao__ReconciliacaoIntervaloSegundos` | `60` | reconciliação da liquidação |
 | `Liquidacao__ExternaIntervaloSegundos` | `60` | job da liquidação externa (cauda longa via `/settlements/grade`); mínimo 60 s. Só age com `Feed__Fonte=oddsapiio` + `Feed__OddsApiIo__LiquidacaoExterna=true` |

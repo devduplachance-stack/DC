@@ -267,3 +267,30 @@ public interface ITurbinadasPort
     OfertaTurbinada? Vigente(string id);
 }
 
+
+/// <summary>
+/// Aditivo (jogo responsavel): controles que o PROPRIO cliente definiu, ja efetivos no instante pedido (afrouxamento
+/// ainda em espera nao conta). Null = sem autoexclusao e sem limites. Implementado pela Carteira; o orquestrador
+/// consulta no aceite.
+/// </summary>
+/// <param name="AutoexcluidoAte">Ate quando nenhuma aposta e aceita; null ou passado = sem autoexclusao.</param>
+/// <param name="LimitePorAposta">Valor maximo de uma aposta; null = sem limite.</param>
+/// <param name="LimitePerda">Perda liquida maxima (stakes - retornos) na janela movel de PeriodoPerdaDias; null = sem limite.</param>
+/// <param name="PeriodoPerdaDias">Janela do limite de perda: 1 (dia), 7 (semana) ou 30 (mes).</param>
+public sealed record ControleJogoCliente(DateTimeOffset? AutoexcluidoAte, decimal? LimitePorAposta, decimal? LimitePerda, int PeriodoPerdaDias);
+
+/// <summary>Aditivo: leitura dos controles de jogo responsavel do cliente (Carteira -> Orquestrador).</summary>
+public interface IControleJogoPort
+{
+    ControleJogoCliente? Obter(ClientId cliente, DateTimeOffset agora);
+}
+
+/// <summary>Aditivo (jogo responsavel): perda liquida do cliente desde um instante, implementada pelo Orquestrador.</summary>
+public interface IPerdaClientePort
+{
+    /// <summary>
+    /// Soma de (stake - retorno) dos bilhetes CRIADOS depois de 'desde'. Bilhete aberto conta o stake inteiro (pode
+    /// ser perdido); ganho abate. Negativo = o cliente esta ganhando no periodo.
+    /// </summary>
+    Money PerdaLiquida(ClientId cliente, DateTimeOffset desde);
+}
