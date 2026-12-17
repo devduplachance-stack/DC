@@ -62,6 +62,31 @@ public sealed class CatalogoVitrineTests
     }
 
     [Fact]
+    public void Whitelist_padrao_poe_a_Ligue_1_em_5o_nas_populares_so_com_jogo_e_copa_fica_so_em_todas_as_ligas()
+    {
+        Jogo("epl", "soccer_epl", 2, "Arsenal", "Chelsea", "Premier League", "Inglaterra");
+        Jogo("esp", "soccer_spain_la_liga", 3, "Barcelona", "Girona", "LaLiga", "Espanha");
+        Jogo("ita", "soccer_italy_serie_a", 4, "Inter", "Milan", "Serie A", "Itália");
+        Jogo("ger", "soccer_germany_bundesliga", 5, "Bayern", "Dortmund", "Bundesliga");
+        Jogo("ucl", "soccer_uefa_champs_league", 6, "Real Madrid", "City", "Champions League");
+        Jogo("cdf", "soccer_france_coupe_de_france", 1, "PSG", "Lens", "Coupe de France", "França");
+
+        // Sem jogo da Ligue 1 na janela (pausa de inverno): ela nao aparece, como qualquer principal sem jogo.
+        var semLigue1 = Catalogo().LigasPopulares(Esportes.Futebol).Select(l => l.Id).ToList();
+        semLigue1.Should().Equal("soccer_epl", "soccer_spain_la_liga", "soccer_italy_serie_a", "soccer_germany_bundesliga",
+            "soccer_uefa_champs_league");
+
+        Jogo("fra", "soccer_france_ligue_one", 7, "Marseille", "Lyon", "Ligue 1", "França");
+        var catalogo = Catalogo(); // sem config = VitrineOpcoes.LigasPadrao (producao)
+
+        catalogo.LigasPopulares(Esportes.Futebol).Select(l => l.Id).Should().Equal(
+            "soccer_epl", "soccer_spain_la_liga", "soccer_italy_serie_a", "soccer_germany_bundesliga", "soccer_france_ligue_one",
+            "soccer_uefa_champs_league");
+        catalogo.Ligas(Esportes.Futebol).Select(l => l.Id).Should().Contain(["soccer_france_ligue_one", "soccer_france_coupe_de_france"],
+            "Todas as ligas tem as duas; a copa so ali");
+    }
+
+    [Fact]
     public void Destaque_pega_o_proximo_jogo_de_cada_liga_principal_primeiro_e_so_com_odd()
     {
         Jogo("epl1", "soccer_epl", 2, "Arsenal", "Chelsea", "Premier League");

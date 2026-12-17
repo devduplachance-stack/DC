@@ -134,13 +134,16 @@ public sealed class TheOddsApiTests
         jogo.LigaLogoUrl.Should().BeNull();
     }
 
+    /// <summary>Copas sem idLeague conferido no TheSportsDB: o badge e procurado pelo nome (fallback: monograma).</summary>
+    internal static readonly HashSet<string> SemIdTheSportsDb = ["soccer_italy_supercoppa", "soccer_portugal_taca_de_portugal"];
+
     [Fact]
     public void Mapa_de_ligas_tem_slugs_validos_e_unicos()
     {
-        LigasTheOddsApi.Todas.Should().HaveCount(24);
+        LigasTheOddsApi.Todas.Should().HaveCount(33); // 24 + 9 copas/supercopas
         LigasTheOddsApi.Todas.Select(l => l.SportKey).Should().OnlyHaveUniqueItems();
         LigasTheOddsApi.Todas.Select(l => l.Slug).Should().OnlyHaveUniqueItems().And.OnlyContain(s => SlugEscudo.Valida(s));
-        LigasTheOddsApi.Todas.Should().OnlyContain(l => l.IdTheSportsDb != null);
+        LigasTheOddsApi.Todas.Where(l => !SemIdTheSportsDb.Contains(l.SportKey)).Should().OnlyContain(l => l.IdTheSportsDb != null);
     }
 
     [Fact]

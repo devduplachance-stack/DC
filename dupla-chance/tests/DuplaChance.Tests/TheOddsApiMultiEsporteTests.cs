@@ -19,6 +19,10 @@ public sealed class TheOddsApiMultiEsporteTests
         "soccer_uefa_champs_league", "soccer_uefa_europa_league", "soccer_uefa_europa_conference_league",
         "soccer_brazil_campeonato", "soccer_brazil_serie_b", "soccer_argentina_primera_division", "soccer_usa_mls",
         "soccer_conmebol_copa_libertadores", "soccer_conmebol_copa_sudamericana", "soccer_brazil_copa_brasil",
+        // Copas nacionais e supercopas
+        "soccer_spain_copa_del_rey", "soccer_spain_supercopa", "soccer_fa_cup", "soccer_england_efl_cup",
+        "soccer_italy_coppa_italia", "soccer_italy_supercoppa", "soccer_germany_dfb_pokal",
+        "soccer_portugal_taca_de_portugal", "soccer_france_coupe_de_france",
         "basketball_nba", "americanfootball_nfl",
     ];
 
@@ -47,10 +51,11 @@ public sealed class TheOddsApiMultiEsporteTests
     // ---------- mapa de competicoes ----------
 
     [Fact]
-    public void As_24_sport_keys_estao_no_mapa_com_slug_e_id()
+    public void As_sport_keys_estao_no_mapa_com_slug_e_id()
     {
         LigasTheOddsApi.Todas.Select(l => l.SportKey).Should().BeEquivalentTo(Sports24);
-        LigasTheOddsApi.Todas.Should().OnlyContain(l => !string.IsNullOrWhiteSpace(l.Nome) && l.IdTheSportsDb != null);
+        LigasTheOddsApi.Todas.Should().OnlyContain(l => !string.IsNullOrWhiteSpace(l.Nome)
+            && (l.IdTheSportsDb != null || TheOddsApiTests.SemIdTheSportsDb.Contains(l.SportKey)));
     }
 
     [Fact]

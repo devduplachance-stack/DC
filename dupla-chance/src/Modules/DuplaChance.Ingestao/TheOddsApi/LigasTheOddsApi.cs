@@ -61,6 +61,22 @@ public static class LigasTheOddsApi
         new("soccer_argentina_primera_division", "Primera División", null, "primera-division-argentina", "4406"),
         new("soccer_usa_mls", "MLS", null, "mls", "4346"),
 
+        // Futebol: copas nacionais (mata-mata) e supercopas (jogo unico). Mesma esteira e mesmos mercados das ligas
+        // (tempo normal, 90 min): nada de "quem avanca", agregado ou metodo da vitoria. Ids do TheSportsDB conferidos em
+        // lookupleague.php (2026-12-17). So aparecem com jogo precificado
+        // no book (o catalogo da vitrine sai dos jogos). Pais como nas ligas do mesmo pais (Alemanha/Portugal sem bandeira).
+        new("soccer_spain_copa_del_rey", "Copa del Rey", "Espanha", "copa-del-rey", "4483"),
+        new("soccer_spain_supercopa", "Supercopa de España", "Espanha", "supercopa-espana", "4511"),
+        new("soccer_fa_cup", "FA Cup", "Inglaterra", "fa-cup", "4482"),
+        new("soccer_england_efl_cup", "EFL Cup", "Inglaterra", "efl-cup", "4570"),
+        new("soccer_italy_coppa_italia", "Coppa Italia", "Itália", "coppa-italia", "4506"),
+        // Sem idLeague conferido no TheSportsDB (a busca por pais nao as lista): o badge e procurado pelo nome; sem
+        // achar, o front mostra o monograma (cache negativo, nada quebra).
+        new("soccer_italy_supercoppa", "Supercoppa Italiana", "Itália", "supercoppa-italiana", null),
+        new("soccer_germany_dfb_pokal", "DFB-Pokal", null, "dfb-pokal", "4485"),
+        new("soccer_portugal_taca_de_portugal", "Taça de Portugal", null, "taca-de-portugal", null),
+        new("soccer_france_coupe_de_france", "Coupe de France", "França", "coupe-de-france", "4484"),
+
         // Futebol: continentais (sem pais).
         new("soccer_uefa_europa_conference_league", "Conference League", null, "conference-league", "5071"),
         new("soccer_conmebol_copa_libertadores", "Copa Libertadores", null, "copa-libertadores", "4501"),

@@ -17,7 +17,7 @@ public sealed record ResolucaoLigas(
     IReadOnlyList<string> LigasIgnoradas);
 
 /// <summary>
-/// Mapa odds-api.io -> catalogo da casa (as 24 competicoes de LigasTheOddsApi + ATP). Os slugs reais vem de
+/// Mapa odds-api.io -> catalogo da casa (as competicoes de LigasTheOddsApi + ATP). Os slugs reais vem de
 /// GET /leagues?sport= e sao resolvidos em tempo de execucao: liga do catalogo sem par em /leagues = log e
 /// pula; liga do odds-api.io fora do catalogo = ignorada. Override por config (Feed:OddsApiIo:Ligas).
 ///
@@ -58,6 +58,16 @@ public static class LigasOddsApiIo
             ["soccer_brazil_campeonato"] = (SportsOddsApiIo.Futebol, ["brazil-brasileiro-serie-a", "brazil-serie-a", "brazil-brasileirao-serie-a"]),
             ["soccer_brazil_serie_b"] = (SportsOddsApiIo.Futebol, ["brazil-brasileiro-serie-b", "brazil-serie-b", "brazil-brasileirao-serie-b"]),
             ["soccer_brazil_copa_brasil"] = (SportsOddsApiIo.Futebol, ["brazil-copa-do-brasil", "brazil-copa-betano-do-brasil"]),
+            // Copas nacionais e supercopas (slugs conferidos em GET /leagues?sport=football, 2026-12-17).
+            ["soccer_spain_copa_del_rey"] = (SportsOddsApiIo.Futebol, ["spain-copa-del-rey"]),
+            ["soccer_spain_supercopa"] = (SportsOddsApiIo.Futebol, ["spain-supercopa"]),
+            ["soccer_fa_cup"] = (SportsOddsApiIo.Futebol, ["england-fa-cup"]),
+            ["soccer_england_efl_cup"] = (SportsOddsApiIo.Futebol, ["england-efl-cup"]),
+            ["soccer_italy_coppa_italia"] = (SportsOddsApiIo.Futebol, ["italy-coppa-italia"]),
+            ["soccer_italy_supercoppa"] = (SportsOddsApiIo.Futebol, ["italy-super-cup"]),
+            ["soccer_germany_dfb_pokal"] = (SportsOddsApiIo.Futebol, ["germany-dfb-pokal"]),
+            ["soccer_portugal_taca_de_portugal"] = (SportsOddsApiIo.Futebol, ["portugal-taca-de-portugal"]),
+            ["soccer_france_coupe_de_france"] = (SportsOddsApiIo.Futebol, ["france-coupe-de-france"]),
             ["soccer_argentina_primera_division"] = (SportsOddsApiIo.Futebol,
                 ["argentina-liga-profesional", "argentina-primera-division", "argentina-liga-profesional-de-futbol"]),
             ["soccer_usa_mls"] = (SportsOddsApiIo.Futebol, ["usa-mls", "usa-major-league-soccer"]),

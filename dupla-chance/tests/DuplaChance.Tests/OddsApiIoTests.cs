@@ -586,6 +586,61 @@ public sealed class OddsApiIoTests
     // ---------- ligas ----------
 
     [Fact]
+    public void Ligue_1_e_a_francesa_e_as_copas_resolvem_pelos_slugs_reais_do_catalogo()
+    {
+        // Nomes/slugs reais de GET /leagues?sport=football (2026-12-17), com os vizinhos que NAO podem casar.
+        var r = LigasOddsApiIo.Resolver("football", [
+            new("France - Ligue 1", "france-ligue-1", 90),
+            new("England - League One", "england-league-one", 196),
+            new("France - Ligue 2", "france-ligue-2", 90),
+            new("Spain - Copa del Rey", "spain-copa-del-rey", 20),
+            new("Spain - Supercopa", "spain-supercopa", 3),
+            new("England - FA Cup", "england-fa-cup", 56),
+            new("England Amateur - FA Cup, Women", "england-amateur-fa-cup-women", 16),
+            new("England - EFL Cup", "england-efl-cup", 5),
+            new("England - EFL Trophy, Knockout stage", "england-efl-trophy-knockout-stage", 8),
+            new("Italy - Coppa Italia", "italy-coppa-italia", 9),
+            new("Italy - Coppa Italia, Women", "italy-coppa-italia-women", 8),
+            new("Italy - Super Cup", "italy-super-cup", 1),
+            new("Germany - DFB Pokal", "germany-dfb-pokal", 4),
+            new("Portugal - Taca de Portugal", "portugal-taca-de-portugal", 5),
+            new("Portugal - Taca da Liga", "portugal-taca-da-liga", 2),
+            new("France - Coupe de France", "france-coupe-de-france", 60),
+            new("Brazil - Copa do Brasil", "brazil-copa-do-brasil", 20)]);
+
+        r.PorSlug.ToDictionary(kv => kv.Key, kv => kv.Value.SportKey).Should().BeEquivalentTo(new Dictionary<string, string>
+        {
+            ["france-ligue-1"] = "soccer_france_ligue_one",
+            ["spain-copa-del-rey"] = "soccer_spain_copa_del_rey",
+            ["spain-supercopa"] = "soccer_spain_supercopa",
+            ["england-fa-cup"] = "soccer_fa_cup",
+            ["england-efl-cup"] = "soccer_england_efl_cup",
+            ["italy-coppa-italia"] = "soccer_italy_coppa_italia",
+            ["italy-super-cup"] = "soccer_italy_supercoppa",
+            ["germany-dfb-pokal"] = "soccer_germany_dfb_pokal",
+            ["portugal-taca-de-portugal"] = "soccer_portugal_taca_de_portugal",
+            ["france-coupe-de-france"] = "soccer_france_coupe_de_france",
+            ["brazil-copa-do-brasil"] = "soccer_brazil_copa_brasil",
+        });
+        r.LigasIgnoradas.Should().BeEquivalentTo("england-league-one", "france-ligue-2", "england-amateur-fa-cup-women",
+            "england-efl-trophy-knockout-stage", "italy-coppa-italia-women", "portugal-taca-da-liga");
+        r.PorSlug["france-ligue-1"].Nome.Should().Be("Ligue 1");
+        r.PorSlug["france-coupe-de-france"].Pais.Should().Be("França");
+        r.PorSlug["italy-super-cup"].Nome.Should().Be("Supercoppa Italiana");
+    }
+
+    [Fact]
+    public void Ligue_1_e_liga_principal_e_as_copas_nao()
+    {
+        var o = new DuplaChance.Ingestao.Vitrine.VitrineOpcoes();
+        o.Posicao("soccer_france_ligue_one").Should().NotBeNull();
+        foreach (var copa in new[] { "soccer_spain_copa_del_rey", "soccer_fa_cup", "soccer_england_efl_cup", "soccer_italy_coppa_italia",
+                     "soccer_germany_dfb_pokal", "soccer_portugal_taca_de_portugal", "soccer_france_coupe_de_france",
+                     "soccer_italy_supercoppa", "soccer_spain_supercopa" })
+            o.Posicao(copa).Should().BeNull($"{copa}: copa so aparece em Todas as ligas, quando tem jogo com preco");
+    }
+
+    [Fact]
     public void Ligas_resolvem_pelo_slug_da_doc_pelo_nome_e_tenis_ATP()
     {
         var r = LigasOddsApiIo.Resolver("football", [
