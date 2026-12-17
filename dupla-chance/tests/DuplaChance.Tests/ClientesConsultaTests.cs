@@ -19,7 +19,8 @@ public sealed class ClientesConsultaTests : IDisposable
     private UsuarioCriado Cadastrar(string nome, string login, string cpf, DateTimeOffset em)
     {
         var r = _cadastro.CadastrarCliente(
-            new DadosCadastroCliente(login, "senha-forte-123", nome, cpf, new DateOnly(1990, 1, 1), login, true), em);
+            new DadosCadastroCliente(login, "senha-forte-123", nome, cpf, new DateOnly(1990, 1, 1), login, true,
+                ContatoTeste.Celular, ContatoTeste.Endereco), em);
         r.Sucesso.Should().BeTrue(r.Mensagem);
         return r.Usuario!;
     }
@@ -80,7 +81,8 @@ public sealed class ClientesConsultaTests : IDisposable
         var perfil = new ClientesConsulta(_banco.NovoContexto()).PerfilDoUsuario(ana.UsuarioId);
 
         perfil.Should().Be(new PerfilClienteDetalhe(
-            ana.ClientId!.Value, "Ana", "ana@exemplo.com", "52998224725", "ana@exemplo.com", new DateOnly(1990, 1, 1), Dia1));
+            ana.ClientId!.Value, "Ana", "ana@exemplo.com", "52998224725", "ana@exemplo.com", new DateOnly(1990, 1, 1), Dia1,
+            "11912345678", new Endereco("01310100", "Avenida Paulista", "1000", "Apto 12", "Bela Vista", "São Paulo", "SP")));
     }
 
     [Fact]

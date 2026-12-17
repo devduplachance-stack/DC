@@ -325,6 +325,7 @@ public sealed class ProducaoConfigHttpTests
         {
             login = email, senha = "senha-forte-123", nome = "Cliente Prod", cpf = ApiFixture.CpfAleatorio(),
             dataNascimento = "1990-01-01", chavePix = email, aceiteRegulamento = true,
+            celular = ApiFixture.Celular, endereco = ApiFixture.Endereco,
         });
         c.StatusCode.Should().Be(HttpStatusCode.Created, await c.Content.ReadAsStringAsync());
         var clienteId = (await ApiFixture.LerAsync(c)).GetProperty("clientId").GetGuid();

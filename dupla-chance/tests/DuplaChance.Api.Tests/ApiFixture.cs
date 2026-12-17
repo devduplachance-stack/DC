@@ -6,7 +6,10 @@ using DuplaChance.Identidade;
 using FluentAssertions;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Xunit;
 
 namespace DuplaChance.Api.Tests;
@@ -55,7 +58,8 @@ public sealed class ApiFixture : IAsyncLifetime
     /// loga muitas vezes do mesmo "IP" (o TestServer nao tem IP remoto). O teste do rate limit pede um
     /// limite baixo.
     /// </summary>
-    public static WebApplicationFactory<Program> CriarFabrica(int limiteLoginPorIp, int janelaSegundos = 60, int limiteApostas = 100_000)
+    public static WebApplicationFactory<Program> CriarFabrica(
+        int limiteLoginPorIp, int janelaSegundos = 60, int limiteApostas = 100_000, int limiteEsqueciSenha = 100_000)
         => new WebApplicationFactory<Program>().WithWebHostBuilder(b =>
         {
             b.UseEnvironment("Development");
@@ -71,8 +75,17 @@ public sealed class ApiFixture : IAsyncLifetime
                 ["LimiteApostas:JanelaSegundos"] = "60",
                 // Pre-aquecimento de escudos desligado: iria a origem real (rede) em segundo plano. Testado a parte.
                 ["Escudos:IntervaloPreAquecimentoSegundos"] = "0",
+                // Esqueci minha senha: folgado por padrao (o TestServer nao tem IP: todos na mesma particao).
+                ["LimiteEsqueciSenha:Requisicoes"] = limiteEsqueciSenha.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                ["LimiteEsqueciSenha:JanelaSegundos"] = "900",
+                ["Email:BaseUrlFront"] = "https://front.teste",
             }));
+            // E-mails ficam numa caixa de saida em memoria (nunca vao ao Brevo); os testes leem o link dali.
+            b.ConfigureTestServices(s => s.Replace(ServiceDescriptor.Singleton<IEnvioEmail, CaixaEmailTeste>()));
         });
+
+    /// <summary>Caixa de saida dos e-mails desta API (ver CaixaEmailTeste).</summary>
+    public CaixaEmailTeste Emails => (CaixaEmailTeste)Servicos.GetRequiredService<IEnvioEmail>();
 
     /// <summary>Servicos da API em teste (ex.: publicar um fim de jogo na FonteResultados).</summary>
     public IServiceProvider Servicos => _fabrica.Services;
@@ -109,6 +122,14 @@ public sealed class ApiFixture : IAsyncLifetime
         return (await LerAsync(r)).GetProperty("token").GetString()!;
     }
 
+    /// <summary>Celular e endereco validos (obrigatorios no cadastro).</summary>
+    public const string Celular = "(11) 91234-5678";
+    public static readonly object Endereco = new
+    {
+        cep = "01310-100", rua = "Avenida Paulista", numero = "1000", complemento = "Apto 12",
+        bairro = "Bela Vista", cidade = "São Paulo", estado = "SP",
+    };
+
     /// <summary>Cadastra um cliente novo (e-mail e CPF unicos) e faz o login dele.</summary>
     public async Task<ClienteTeste> NovoClienteAsync()
     {
@@ -122,6 +143,8 @@ public sealed class ApiFixture : IAsyncLifetime
             dataNascimento = "1990-01-01",
             chavePix = email,
             aceiteRegulamento = true,
+            celular = Celular,
+            endereco = Endereco,
         });
         cadastro.StatusCode.Should().Be(HttpStatusCode.Created, await cadastro.Content.ReadAsStringAsync());
         var criado = await LerAsync(cadastro);
@@ -215,5 +238,32 @@ public sealed class ApiFixture : IAsyncLifetime
             var resto = soma % 11;
             return resto < 2 ? 0 : 11 - resto;
         }
+    }
+}
+
+/// <summary>IEnvioEmail de teste: guarda cada e-mail "enviado" em memoria.</summary>
+public sealed class CaixaEmailTeste : IEnvioEmail
+{
+    private readonly System.Collections.Concurrent.ConcurrentQueue<MensagemEmail> _enviados = new();
+
+    public IReadOnlyList<MensagemEmail> Enviados => _enviados.ToList();
+
+    public Task<bool> EnviarAsync(MensagemEmail mensagem, CancellationToken ct)
+    {
+        _enviados.Enqueue(mensagem);
+        return Task.FromResult(true);
+    }
+
+    /// <summary>Espera (ate 5 s) o e-mail para o endereco dado chegar a caixa: o envio e em segundo plano.</summary>
+    public async Task<MensagemEmail?> AguardarAsync(string para, TimeSpan? limite = null)
+    {
+        var ate = DateTime.UtcNow + (limite ?? TimeSpan.FromSeconds(5));
+        while (DateTime.UtcNow < ate)
+        {
+            if (_enviados.LastOrDefault(m => m.Para == para) is { } m)
+                return m;
+            await Task.Delay(20);
+        }
+        return null;
     }
 }

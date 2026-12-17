@@ -5,7 +5,8 @@ public sealed record ClienteResumo(Guid ClientId, Guid UsuarioId, string Nome, s
 
 /// <summary>Perfil completo do cliente logado (GET /api/identidade/eu).</summary>
 public sealed record PerfilClienteDetalhe(
-    Guid ClientId, string Nome, string Email, string Cpf, string ChavePix, DateOnly DataNascimento, DateTimeOffset CadastradoEm);
+    Guid ClientId, string Nome, string Email, string Cpf, string ChavePix, DateOnly DataNascimento, DateTimeOffset CadastradoEm,
+    string? Celular = null, Endereco? Endereco = null);
 
 /// <summary>Consultas de leitura sobre os clientes (painel do gerente). Nao altera nada.</summary>
 public sealed class ClientesConsulta
@@ -27,6 +28,9 @@ public sealed class ClientesConsulta
         => (from p in _db.PerfisCliente
             join u in _db.Usuarios on p.UsuarioId equals u.Id
             where u.Id == usuarioId
-            select new PerfilClienteDetalhe(p.ClientId, p.Nome, u.Login, p.Cpf, p.ChavePix, p.DataNascimento, u.CriadoEm))
+            select new { p, u.Login, u.CriadoEm })
+           .AsEnumerable()
+           .Select(x => new PerfilClienteDetalhe(x.p.ClientId, x.p.Nome, x.Login, x.p.Cpf, x.p.ChavePix, x.p.DataNascimento, x.CriadoEm,
+               x.p.Celular, x.p.Endereco))
            .SingleOrDefault();
 }

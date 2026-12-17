@@ -88,4 +88,5 @@ public sealed record FatorOddsResposta(
         e.FatorPercentual, FatorOdds.Minimo, FatorOdds.Maximo, FatorOdds.Padrao, e.AtualizadoEm, e.AtualizadoPor);
 }
 
-public sealed record ErroBackOffice(string Motivo);
+/// <summary>Corpo de erro: Motivo em frase legivel e Codigo estavel (CodigosErro) para o front mapear.</summary>
+public sealed record ErroBackOffice(string Motivo, string Codigo = CodigosErro.RequisicaoInvalida);

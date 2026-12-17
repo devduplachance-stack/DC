@@ -111,7 +111,7 @@ public sealed class CarteiraModule : IModule
             var r = fechamento.QuitarPendencia(new ClientId(clienteId), ator, pagamentoEm, auditadoEm: real);
             return r.Sucesso
                 ? TypedResults.Ok(new QuitacaoResposta(clienteId, r.Estado.ToString(), r.ValorQuitado, r.PendenciasQuitadas, pagamentoEm))
-                : TypedResults.Conflict(new ErroCarteira(r.Erro!));
+                : TypedResults.Conflict(new ErroCarteira(r.Erro!, CodigosErro.Conflito));
         })
             .Produces(StatusCodes.Status401Unauthorized)
             .Produces(StatusCodes.Status403Forbidden)
@@ -232,7 +232,7 @@ public sealed class CarteiraModule : IModule
         if (r.Recusa is MotivoRecusaBloqueio.MotivoObrigatorio)
             return TypedResults.BadRequest(new ErroCarteira(r.Mensagem!));
         if (r.Recusa is MotivoRecusaBloqueio.TransicaoInvalida)
-            return TypedResults.Conflict(new ErroCarteira(r.Mensagem!));
+            return TypedResults.Conflict(new ErroCarteira(r.Mensagem!, CodigosErro.Conflito));
 
         var s = bloqueios.Situacao(clienteId);
         var bloqueio = s.UltimoBloqueio is { } b ? BloqueioResposta.De(b, gestao: true) : null;

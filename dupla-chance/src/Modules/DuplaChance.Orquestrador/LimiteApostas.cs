@@ -1,3 +1,4 @@
+using DuplaChance.Shared.Contracts;
 using System.Globalization;
 using System.Threading.RateLimiting;
 using DuplaChance.Seguranca;
@@ -51,6 +52,6 @@ public sealed class LimiteApostas : IRateLimiterPolicy<string>
             resposta.Headers.RetryAfter = s.ToString(CultureInfo.InvariantCulture);
         await resposta.WriteAsJsonAsync(new ErroOrquestrador(espera is { } seg
             ? $"muitas apostas em sequência: tente novamente em {seg} s"
-            : "muitas apostas em sequência: tente novamente em instantes"), ct);
+            : "muitas apostas em sequência: tente novamente em instantes", CodigosErro.MuitasTentativas), ct);
     };
 }

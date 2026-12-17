@@ -74,6 +74,12 @@ O `ASPNETCORE_ENVIRONMENT=Production` já vem na imagem.
 | `Jwt__ValidadeMinutos` | `60` | validade do token |
 | `LimiteLogin__Requisicoes` / `__JanelaSegundos` | `10` / `60` | rate limit do login por IP |
 | `LimiteApostas__Requisicoes` / `__JanelaSegundos` | `20` / `60` | rate limit de `POST /api/apostas` por usuário (sem usuário: por IP); acima, 429 com `Retry-After` |
+| `Email__Brevo__ApiKey` | vazio | chave da API do Brevo (**secret**; nunca em arquivo nem log). Vazia: o e-mail de redefinição de senha não sai e o link vai para o log da API (só serve para teste) |
+| `Email__Remetente` / `Email__NomeRemetente` | vazio / `Dupla Chance` | remetente dos e-mails; o endereço precisa estar validado no Brevo (Senders & IP) |
+| `Email__BaseUrlFront` | `http://localhost:3000` | URL pública do front na Vercel (ex.: `https://<app>.vercel.app`): base do link `/redefinir-senha?token=...` |
+| `Email__Brevo__KeepAliveDias` | `30` | keep-alive da chave: `GET /v3/account` ao subir e a cada N dias (não envia e-mail; loga sucesso/falha); `0` desliga |
+| `RedefinicaoSenha__ValidadeMinutos` | `60` | validade do link de redefinição (5–60 min; uso único) |
+| `LimiteEsqueciSenha__Requisicoes` / `__JanelaSegundos` | `5` / `900` | rate limit de `POST /api/identidade/esqueci-senha` por IP; acima, 429 com `Retry-After` |
 | `Cashout__Habilitado` / `Cashout__Margem` | `true` / `0.06` | cashout de apostas abertas; a oferta fica `Margem` abaixo do valor justo (odds atuais de-vigadas) |
 | `JogoResponsavel__EsperaAfrouxarHoras` | `24` | jogo responsável: aumentar/remover um limite do cliente só vale depois desta espera (apertar vale na hora) |
 | `CacheBorda__SMaxAgeSegundos` / `__StaleWhileRevalidateSegundos` | `30` / `60` | cache na CDN da Vercel (via proxy `/borda` do front) dos GETs públicos e iguais para todos: vitrine, catálogo, busca, sugerida e `/precos` **sem jogo ao vivo**. Tudo o mais na API sai `no-store` (ao vivo, SSE, bilhete, conta, apostas, gestão). `0` desliga |

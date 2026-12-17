@@ -1,3 +1,4 @@
+using DuplaChance.Shared.Contracts;
 using DuplaChance.Seguranca;
 using DuplaChance.Shared.Modules;
 using Microsoft.AspNetCore.Authorization;
@@ -83,4 +84,5 @@ public sealed record EventoAuditoriaResposta(
         r.AtorUsuarioId == Ator.Sistema.UsuarioId, r.ClienteId, r.BilheteId, r.LerDetalhes(), r.Em);
 }
 
-public sealed record ErroAuditoria(string Motivo);
+/// <summary>Corpo de erro: Motivo em frase legivel e Codigo estavel (CodigosErro) para o front mapear.</summary>
+public sealed record ErroAuditoria(string Motivo, string Codigo = CodigosErro.RequisicaoInvalida);

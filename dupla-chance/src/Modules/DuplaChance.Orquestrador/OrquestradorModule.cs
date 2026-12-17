@@ -171,7 +171,7 @@ public sealed class OrquestradorModule : IModule
             if (usuario.ClientIdDoToken() is not { } clienteId) return TypedResults.Forbid();
             return cashout.Cotar(bilheteId, clienteId) is { } c
                 ? TypedResults.Ok(CashoutResposta.De(c))
-                : TypedResults.NotFound(new ErroOrquestrador("bilhete não encontrado"));
+                : TypedResults.NotFound(new ErroOrquestrador("bilhete não encontrado", CodigosErro.NaoEncontrado));
         }).WithTags("Bilhetes");
 
         endpoints.MapPost("/api/bilhetes/{bilheteId:guid}/cashout", [Authorize(Roles = Perfis.Cliente)]
@@ -181,7 +181,7 @@ public sealed class OrquestradorModule : IModule
             if (usuario.ClientIdDoToken() is not { } clienteId) return TypedResults.Forbid();
             if (req.Valor <= 0) return TypedResults.BadRequest(new ErroOrquestrador("informe o valor de cashout que você viu"));
             if (cashout.Executar(bilheteId, clienteId, req.Valor, req.Versao, usuario.Ator()) is not { } r)
-                return TypedResults.NotFound(new ErroOrquestrador("bilhete não encontrado"));
+                return TypedResults.NotFound(new ErroOrquestrador("bilhete não encontrado", CodigosErro.NaoEncontrado));
             if (!r.Executado)
                 return TypedResults.UnprocessableEntity(new CashoutRecusadoResposta(r.Motivo ?? CashoutService.MotivoValorMudou,
                     r.NovaCotacao is { } n ? CashoutResposta.De(n) : null));
@@ -240,7 +240,7 @@ public sealed class OrquestradorModule : IModule
             }
             catch (KeyNotFoundException)
             {
-                return TypedResults.NotFound(new ErroOrquestrador("bilhete não encontrado"));
+                return TypedResults.NotFound(new ErroOrquestrador("bilhete não encontrado", CodigosErro.NaoEncontrado));
             }
             catch (Exception ex) when (ex is ArgumentException or NotSupportedException)
             {

@@ -82,6 +82,18 @@ public sealed class IdentidadeModule : IModule
         // Rate limit por IP no login (limites na secao LimiteLogin).
         services.Configure<OpcoesLimiteLogin>(config.GetSection(OpcoesLimiteLogin.Secao));
         services.AddLimiteLogin();
+
+        // Esqueci minha senha: token de uso unico + e-mail pelo Brevo (fila em segundo plano) + keep-alive da chave.
+        services.Configure<OpcoesLimiteEsqueciSenha>(config.GetSection(OpcoesLimiteEsqueciSenha.Secao));
+        services.AddRateLimiter(o => o.AddPolicy<string, LimiteEsqueciSenha>(LimiteEsqueciSenha.Politica));
+        services.Configure<OpcoesRedefinicaoSenha>(config.GetSection(OpcoesRedefinicaoSenha.Secao));
+        services.Configure<OpcoesEmail>(config.GetSection(OpcoesEmail.Secao));
+        services.AddHttpClient(BrevoEmail.NomeHttpClient, http => http.Timeout = TimeSpan.FromSeconds(15));
+        services.TryAddSingleton<IEnvioEmail, BrevoEmail>();
+        services.AddSingleton<FilaEmail>();
+        services.AddHostedService<EnvioEmailEmSegundoPlano>();
+        services.AddHostedService<BrevoKeepAlive>();
+        services.AddScoped<RedefinicaoSenhaService>();
         services.AddScoped<ClientesConsulta>();
 
         // Sem Jwt:Chave (ou curta demais) a API nao sobe: em producao ela vem de secret.
@@ -109,6 +121,10 @@ public sealed class IdentidadeModule : IModule
         services.AddHostedService<BootstrapAdmin>();
     }
 
+    /// <summary>Resposta unica do /esqueci-senha (nao revela se o e-mail tem conta).</summary>
+    public const string MensagemEsqueciSenha =
+        "Se o e-mail estiver cadastrado, enviamos um link para redefinir a senha. Confira também a caixa de spam.";
+
     /// <summary>Categoria do log de cada tentativa de login (IP de cliente resolvido).</summary>
     public const string LogLogin = "DuplaChance.Identidade.Login";
 
@@ -130,7 +146,7 @@ public sealed class IdentidadeModule : IModule
                     $"/api/identidade/usuarios/{u.UsuarioId}",
                     new UsuarioResposta(u.UsuarioId, u.Login, u.Perfil.ToString(), u.ClientId, u.CriadoEm));
 
-            var erro = new ErroIdentidade(r.Recusa!.Value.ToString(), r.Mensagem!);
+            var erro = new ErroIdentidade(r.Recusa!.Value.ToString(), r.Mensagem!, r.Campo);
             return r.Recusa is MotivoRecusaCadastro.LoginEmUso or MotivoRecusaCadastro.CpfEmUso
                 ? TypedResults.Conflict(erro)
                 : TypedResults.BadRequest(erro);
@@ -174,6 +190,26 @@ public sealed class IdentidadeModule : IModule
             .RequireRateLimiting(LimiteLogin.Politica) // 429 por IP; o lockout do 2FA e por usuario
             .Produces<ErroIdentidade>(StatusCodes.Status401Unauthorized)
             .Produces<ErroIdentidade>(StatusCodes.Status429TooManyRequests);
+
+        // Esqueci minha senha: SEMPRE 200 com a mesma mensagem, exista ou nao a conta (o e-mail sai em segundo plano).
+        grupo.MapPost("/esqueci-senha", Ok<MensagemResposta> (EsqueciSenhaRequest req, RedefinicaoSenhaService redefinicao) =>
+        {
+            redefinicao.Solicitar(req.Email);
+            return TypedResults.Ok(new MensagemResposta(MensagemEsqueciSenha));
+        })
+            .AllowAnonymous()
+            .RequireRateLimiting(LimiteEsqueciSenha.Politica) // 429 por IP
+            .Produces<ErroIdentidade>(StatusCodes.Status429TooManyRequests);
+
+        // Nova senha com o token do link. Token desconhecido/usado: TokenInvalido; vencido: TokenExpirado (400, campo token).
+        grupo.MapPost("/redefinir-senha",
+            Results<NoContent, BadRequest<ErroIdentidade>> (RedefinirSenhaRequest req, RedefinicaoSenhaService redefinicao) =>
+        {
+            var r = redefinicao.Redefinir(req.Token, req.NovaSenha);
+            return r.Sucesso
+                ? TypedResults.NoContent()
+                : TypedResults.BadRequest(new ErroIdentidade(r.Falha!.Value.ToString(), r.Mensagem!, r.Campo));
+        }).AllowAnonymous();
 
         // Status do 2FA do proprio usuario (lido do sub do token).
         grupo.MapGet("/2fa/status",
@@ -271,7 +307,7 @@ public sealed class IdentidadeModule : IModule
             var r = cadastro.CadastrarGerente(req.Email, req.Senha, agora);
             if (r.Usuario is not { } u)
             {
-                var erro = new ErroIdentidade(r.Recusa!.Value.ToString(), r.Mensagem!);
+                var erro = new ErroIdentidade(r.Recusa!.Value.ToString(), r.Mensagem!, r.Campo);
                 return r.Recusa == MotivoRecusaCadastro.LoginEmUso ? TypedResults.Conflict(erro) : TypedResults.BadRequest(erro);
             }
             http.RequestServices.GetService<IRegistroAuditoria>()?.RegistrarAposAcao(new EventoAuditoria(AcaoAuditoria.GerenteCriado, admin, null, null,
@@ -328,7 +364,8 @@ public sealed class IdentidadeModule : IModule
                 return TypedResults.Forbid();
 
             return consulta.PerfilDoUsuario(usuarioId) is { } p
-                ? TypedResults.Ok(new PerfilClienteResposta(p.ClientId, p.Nome, p.Email, p.Cpf, p.ChavePix, p.DataNascimento, p.CadastradoEm))
+                ? TypedResults.Ok(new PerfilClienteResposta(p.ClientId, p.Nome, p.Email, p.Cpf, p.ChavePix, p.DataNascimento, p.CadastradoEm,
+                    p.Celular, EnderecoResposta.De(p.Endereco)))
                 : TypedResults.NotFound(new ErroIdentidade("PerfilNaoEncontrado", "perfil de cliente não encontrado"));
         })
             .Produces(StatusCodes.Status401Unauthorized)

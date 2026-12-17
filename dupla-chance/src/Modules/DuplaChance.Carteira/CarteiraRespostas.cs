@@ -1,10 +1,11 @@
+using DuplaChance.Shared.Contracts;
 namespace DuplaChance.Carteira;
 
 // Respostas HTTP do modulo Carteira (DTOs da API, nao contratos entre modulos).
 // A ordem dos parametros e a ordem das propriedades no JSON.
 
-/// <summary>Corpo de erro dos endpoints da Carteira.</summary>
-public sealed record ErroCarteira(string Motivo);
+/// <summary>Corpo de erro dos endpoints da Carteira: Motivo legivel e Codigo estavel (CodigosErro).</summary>
+public sealed record ErroCarteira(string Motivo, string Codigo = CodigosErro.RequisicaoInvalida);
 
 /// <summary>Saldo do cliente, derivado do livro-caixa.</summary>
 public sealed record SaldoResposta(Guid ClienteId, decimal Saldo);

@@ -116,8 +116,16 @@ public sealed class PerfilCliente
 
     public PerfilCliente(
         Guid usuarioId, Guid clientId, string nome, string cpf, DateOnly dataNascimento,
-        string chavePix, DateTimeOffset aceiteRegulamentoEm)
+        string chavePix, DateTimeOffset aceiteRegulamentoEm, string? celular = null, Endereco? endereco = null)
     {
+        Celular = celular;
+        EnderecoCep = endereco?.Cep;
+        EnderecoRua = endereco?.Rua;
+        EnderecoNumero = endereco?.Numero;
+        EnderecoComplemento = endereco?.Complemento;
+        EnderecoBairro = endereco?.Bairro;
+        EnderecoCidade = endereco?.Cidade;
+        EnderecoUf = endereco?.Uf;
         UsuarioId = usuarioId;
         ClientId = clientId;
         Nome = nome;
@@ -135,4 +143,22 @@ public sealed class PerfilCliente
     public DateOnly DataNascimento { get; private set; }
     public string ChavePix { get; private set; } = null!;
     public DateTimeOffset AceiteRegulamentoEm { get; private set; }
+
+    // Contato e endereco: obrigatorios no cadastro novo; null em quem se cadastrou antes de existirem (colunas nullable).
+    /// <summary>So os 11 digitos (DDD + 9 + 8).</summary>
+    public string? Celular { get; private set; }
+    /// <summary>So os 8 digitos.</summary>
+    public string? EnderecoCep { get; private set; }
+    public string? EnderecoRua { get; private set; }
+    public string? EnderecoNumero { get; private set; }
+    public string? EnderecoComplemento { get; private set; }
+    public string? EnderecoBairro { get; private set; }
+    public string? EnderecoCidade { get; private set; }
+    /// <summary>Sigla da UF ("SP").</summary>
+    public string? EnderecoUf { get; private set; }
+
+    /// <summary>Endereco completo, ou null (cadastro antigo, sem endereco).</summary>
+    public Endereco? Endereco => EnderecoCep is null
+        ? null
+        : new Endereco(EnderecoCep, EnderecoRua!, EnderecoNumero!, EnderecoComplemento, EnderecoBairro!, EnderecoCidade!, EnderecoUf!);
 }

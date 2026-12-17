@@ -9,6 +9,15 @@ namespace DuplaChance.Identidade;
 /// </summary>
 public sealed record LoginRequest(string Login, string Senha, string? Codigo = null);
 
+/// <summary>Corpo do POST /api/identidade/esqueci-senha.</summary>
+public sealed record EsqueciSenhaRequest(string? Email);
+
+/// <summary>Corpo do POST /api/identidade/redefinir-senha: o token do link do e-mail e a senha nova (min. 8).</summary>
+public sealed record RedefinirSenhaRequest(string? Token, string? NovaSenha);
+
+/// <summary>Resposta so com uma frase para mostrar ao usuario.</summary>
+public sealed record MensagemResposta(string Mensagem);
+
 /// <summary>2FA do usuario logado (GET /api/identidade/2fa/status). Iniciado e nao confirmado: false.</summary>
 public sealed record DoisFatoresStatusResposta(bool Ativo);
 
@@ -48,8 +57,11 @@ public sealed record TokenResposta(
 /// <summary>Usuario criado no cadastro (sem senha nem hash).</summary>
 public sealed record UsuarioResposta(Guid UsuarioId, string Login, string Perfil, Guid? ClientId, DateTimeOffset CriadoEm);
 
-/// <summary>Corpo de erro dos endpoints da Identidade. Codigo = MotivoRecusaCadastro.</summary>
-public sealed record ErroIdentidade(string Codigo, string Motivo);
+/// <summary>
+/// Corpo de erro dos endpoints da Identidade: Codigo estavel (MotivoRecusaCadastro, DoisFatoresObrigatorio...) para o front
+/// mapear, Motivo em frase legivel e, quando a recusa e de um campo so, o Campo (nome no JSON do pedido).
+/// </summary>
+public sealed record ErroIdentidade(string Codigo, string Motivo, string? Campo = null);
 
 /// <summary>Perfil do cliente logado (GET /api/identidade/eu). CPF so com os 11 digitos.</summary>
 public sealed record PerfilClienteResposta(
@@ -59,7 +71,16 @@ public sealed record PerfilClienteResposta(
     string Cpf,
     string ChavePix,
     DateOnly DataNascimento,
-    DateTimeOffset CadastradoEm);
+    DateTimeOffset CadastradoEm,
+    string? Celular = null,
+    EnderecoResposta? Endereco = null);
+
+/// <summary>Endereco do cliente (CEP so com os 8 digitos, UF em sigla). Null em cadastros anteriores ao campo.</summary>
+public sealed record EnderecoResposta(string Cep, string Rua, string Numero, string? Complemento, string Bairro, string Cidade, string Estado)
+{
+    public static EnderecoResposta? De(Endereco? e)
+        => e is null ? null : new(e.Cep, e.Rua, e.Numero, e.Complemento, e.Bairro, e.Cidade, e.Uf);
+}
 
 /// <summary>Cliente na lista do painel do gerente (GET /api/identidade/clientes).</summary>
 /// <remarks>

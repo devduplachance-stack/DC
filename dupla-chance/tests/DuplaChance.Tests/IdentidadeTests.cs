@@ -37,7 +37,8 @@ public sealed class IdentidadeTests : IDisposable
         string cpf = CpfValido,
         DateOnly? nascimento = null,
         bool aceite = true)
-        => new(login, senha, "Maria Silva", cpf, nascimento ?? new DateOnly(1990, 5, 10), "maria@exemplo.com", aceite);
+        => new(login, senha, "Maria Silva", cpf, nascimento ?? new DateOnly(1990, 5, 10), "maria@exemplo.com", aceite,
+            ContatoTeste.Celular, ContatoTeste.Endereco);
 
     private AutenticacaoService Autenticacao()
         => new(_banco.NovoContexto(), Options.Create(Jwt), new RelogioFixo(Agora));

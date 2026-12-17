@@ -1,3 +1,4 @@
+using DuplaChance.Api;
 using DuplaChance.Shared.Modules;
 using Serilog;
 using Serilog.Context;
@@ -40,6 +41,8 @@ foreach (var m in modules)
 // ([Authorize(Roles = ...)] / RequireAuthorization); so a vitrine, o login/cadastro, os escudos e os health checks
 // sao publicos (AllowAnonymous), e os de dev so existem em Development. ---
 builder.Services.AddAuthorization();
+// JSON malformado / campo que nao converte: 400 com { codigo, motivo, campo } em vez de corpo vazio.
+builder.Services.AddErrosDeRequisicao();
 
 // --- Compressao (Brotli e Gzip) das respostas JSON: o /precos e grande e vai para o Brasil. Os tipos sao os padrao
 // (application/json, text/*...): o SSE (text/event-stream) e as imagens ficam de fora. Fastest: pouca CPU. ---
@@ -209,6 +212,9 @@ if (app.Environment.IsDevelopment())
     app.UseSwagger();
     app.UseSwaggerUI();
 }
+
+// Depois do CORS (a resposta de erro sai com os cabecalhos de origem) e antes dos endpoints.
+app.UseErrosDeRequisicao();
 
 app.UseAuthentication();
 app.UseAuthorization();

@@ -1,10 +1,11 @@
+using DuplaChance.Shared.Contracts;
 namespace DuplaChance.Orquestrador;
 
 // Respostas HTTP do modulo Orquestrador (DTOs da API, nao contratos entre modulos).
 // A ordem dos parametros e a ordem das propriedades no JSON.
 
-/// <summary>Corpo de erro dos endpoints do Orquestrador.</summary>
-public sealed record ErroOrquestrador(string Motivo);
+/// <summary>Corpo de erro dos endpoints do Orquestrador: Motivo legivel e Codigo estavel (CodigosErro).</summary>
+public sealed record ErroOrquestrador(string Motivo, string Codigo = CodigosErro.RequisicaoInvalida);
 
 /// <summary>
 /// Resultado de uma aposta. Status: Aceita, EnviadaParaDescarrego (aceita e marcada para a mesa de

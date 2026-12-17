@@ -60,6 +60,11 @@ namespace DuplaChance.Identidade.Migrations
                     b.Property<DateTimeOffset>("AceiteRegulamentoEm")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<string>("Celular")
+                        .HasMaxLength(11)
+                        .HasColumnType("character(11)")
+                        .IsFixedLength();
+
                     b.Property<string>("ChavePix")
                         .IsRequired()
                         .HasMaxLength(140)
@@ -77,6 +82,36 @@ namespace DuplaChance.Identidade.Migrations
                     b.Property<DateOnly>("DataNascimento")
                         .HasColumnType("date");
 
+                    b.Property<string>("EnderecoBairro")
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<string>("EnderecoCep")
+                        .HasMaxLength(8)
+                        .HasColumnType("character(8)")
+                        .IsFixedLength();
+
+                    b.Property<string>("EnderecoCidade")
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<string>("EnderecoComplemento")
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<string>("EnderecoNumero")
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
+
+                    b.Property<string>("EnderecoRua")
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)");
+
+                    b.Property<string>("EnderecoUf")
+                        .HasMaxLength(2)
+                        .HasColumnType("character(2)")
+                        .IsFixedLength();
+
                     b.Property<string>("Nome")
                         .IsRequired()
                         .HasMaxLength(200)
@@ -91,6 +126,39 @@ namespace DuplaChance.Identidade.Migrations
                         .IsUnique();
 
                     b.ToTable("perfil_cliente", (string)null);
+                });
+
+            modelBuilder.Entity("DuplaChance.Identidade.TokenRedefinicaoSenha", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("CriadoEm")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTimeOffset>("ExpiraEm")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("TokenHash")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character(64)")
+                        .IsFixedLength();
+
+                    b.Property<DateTimeOffset?>("UsadoEm")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("UsuarioId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("TokenHash")
+                        .IsUnique();
+
+                    b.HasIndex("UsuarioId");
+
+                    b.ToTable("token_redefinicao_senha", (string)null);
                 });
 
             modelBuilder.Entity("DuplaChance.Identidade.Usuario", b =>
@@ -171,6 +239,14 @@ namespace DuplaChance.Identidade.Migrations
                         .WithOne()
                         .HasForeignKey("DuplaChance.Identidade.PerfilCliente", "UsuarioId")
                         .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+            modelBuilder.Entity("DuplaChance.Identidade.TokenRedefinicaoSenha", b =>
+                {
+                    b.HasOne("DuplaChance.Identidade.Usuario", null)
+                        .WithMany()
+                        .HasForeignKey("UsuarioId")
+                        .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
                 });
 #pragma warning restore 612, 618

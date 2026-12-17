@@ -204,7 +204,8 @@ public sealed class DoisFatoresGestaoTests : IDisposable
         using (var db = _banco.NovoContexto())
         {
             var r = new CadastroService(db).CadastrarCliente(
-                new DadosCadastroCliente("maria@exemplo.com", Senha, "Maria", "529.982.247-25", new DateOnly(1990, 1, 1), "pix", true), Inicio);
+                new DadosCadastroCliente("maria@exemplo.com", Senha, "Maria", "529.982.247-25", new DateOnly(1990, 1, 1), "maria@exemplo.com", true,
+                    ContatoTeste.Celular, ContatoTeste.Endereco), Inicio);
             usuarioId = r.Usuario!.UsuarioId;
             clientId = r.Usuario.ClientId!.Value;
         }
