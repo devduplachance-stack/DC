@@ -108,11 +108,11 @@ public sealed class OddsApiIoTests
 
         // 1x2 ancorado no Betfair (meio back/lay, normalizacao simples) = tier sharp, margem 6%.
         var ml = MeioExchange((2.20m, 2.22m), (3.55m, 3.60m), (3.70m, 3.75m));
-        Odd(l, "oi-61300001:1x2:casa").Should().Be(Precificador.OddComMargem(ml[0], 0.06m));
+        Odd(l, "oi-61300001:1x2:casa").Should().Be(Precificador.OddComMargem(ml[0], 0.08m));
 
         // Dupla chance DERIVADA do 1x2 justo mesmo com a nativa da Bet365 presente (que fica so como sanity-check).
-        Odd(l, "oi-61300001:dupla_chance:1x").Should().Be(Precificador.OddComMargem(ml[0] + ml[1], 0.06m));
-        Odd(l, "oi-61300001:dupla_chance:x2").Should().Be(Precificador.OddComMargem(ml[1] + ml[2], 0.06m));
+        Odd(l, "oi-61300001:dupla_chance:1x").Should().Be(Precificador.OddComMargem(ml[0] + ml[1], 0.08m));
+        Odd(l, "oi-61300001:dupla_chance:x2").Should().Be(Precificador.OddComMargem(ml[1] + ml[2], 0.08m));
 
         r.Ancoras.ToDictionary(a => a.Tipo, a => a.Fonte).Should().BeEquivalentTo(new Dictionary<string, string>
         {
@@ -149,9 +149,9 @@ public sealed class OddsApiIoTests
         // Probabilidades justas do 1x2 (ancorado no Betfair liquido = sharp): 1X = casa+empate, 12 = casa+fora,
         // X2 = empate+fora; margem da DC = a do 1x2 sharp (6%), base soma-2.
         var ml = MeioExchange((2.20m, 2.22m), (3.55m, 3.60m), (3.70m, 3.75m));
-        Odd(l, "oi-61300001:dupla_chance:1x").Should().Be(Precificador.OddComMargem(ml[0] + ml[1], 0.06m));
-        Odd(l, "oi-61300001:dupla_chance:12").Should().Be(Precificador.OddComMargem(ml[0] + ml[2], 0.06m));
-        Odd(l, "oi-61300001:dupla_chance:x2").Should().Be(Precificador.OddComMargem(ml[1] + ml[2], 0.06m));
+        Odd(l, "oi-61300001:dupla_chance:1x").Should().Be(Precificador.OddComMargem(ml[0] + ml[1], 0.08m));
+        Odd(l, "oi-61300001:dupla_chance:12").Should().Be(Precificador.OddComMargem(ml[0] + ml[2], 0.08m));
+        Odd(l, "oi-61300001:dupla_chance:x2").Should().Be(Precificador.OddComMargem(ml[1] + ml[2], 0.08m));
 
         // Nao e a derivada da odd OFERTADA do 1x2 (que ja tem margem): essa pagaria menos.
         var ofertada = (string op) => Odd(l, $"oi-61300001:1x2:{op}");
@@ -162,13 +162,13 @@ public sealed class OddsApiIoTests
         a.DerivadaDe1x2.Should().BeTrue();
         a.Fonte.Should().Be("exchange(Betfair Exchange) derivada do 1x2");
         a.Tier.Should().Be(TierAncora.Sharp);
-        a.Margem.Should().Be(0.06m);
+        a.Margem.Should().Be(0.08m);
     }
 
     [Fact]
     public void DC_derivada_segue_o_tier_do_1x2_varejo_e_respeita_a_odd_minima()
     {
-        // So Bet365 (varejo), favorito pesado: 1X justo ~0.97 -> 1/(0.97 x 1.08) < 1.01 -> 1.01.
+        // So Bet365 (varejo), favorito pesado: 1X justo ~0.97 -> 1/(0.97 x 1.10) < 1.01 -> 1.01.
         const string json = """
         {"id": 5, "home": "City", "away": "Luton", "date": "2026-12-16T20:00:00Z", "status": "pending",
          "league": {"name": "England - Premier League", "slug": "england-premier-league"},
@@ -179,9 +179,9 @@ public sealed class OddsApiIoTests
         var ml = ReferenciaSemVig.DeVig([1.10m, 9.00m, 21.00m]);
 
         Odd(r.Lote, "oi-5:dupla_chance:1x").Should().Be(1.01m);
-        Odd(r.Lote, "oi-5:dupla_chance:x2").Should().Be(Precificador.OddComMargem(ml[1] + ml[2], 0.08m));
+        Odd(r.Lote, "oi-5:dupla_chance:x2").Should().Be(Precificador.OddComMargem(ml[1] + ml[2], 0.10m));
         var a = r.Ancoras.Single(x => x.Tipo == "dupla_chance");
-        (a.Fonte, a.Tier, a.Margem).Should().Be(("varejo(Bet365) derivada do 1x2", TierAncora.Varejo, 0.08m));
+        (a.Fonte, a.Tier, a.Margem).Should().Be(("varejo(Bet365) derivada do 1x2", TierAncora.Varejo, 0.10m));
     }
 
     [Fact]
@@ -193,8 +193,8 @@ public sealed class OddsApiIoTests
         var dc = new[] { ml[0] + ml[1], ml[0] + ml[2], ml[1] + ml[2] };
 
         r.Lote.Mercados.Count(m => m.Tipo == "dupla_chance").Should().Be(1);
-        Odd(r.Lote, "oi-61300001:dupla_chance:x2").Should().Be(Precificador.OddComMargem(dc[2], 0.06m))
-            .And.NotBe(Precificador.OddComMargem(nativa[2], 0.08m));
+        Odd(r.Lote, "oi-61300001:dupla_chance:x2").Should().Be(Precificador.OddComMargem(dc[2], 0.08m))
+            .And.NotBe(Precificador.OddComMargem(nativa[2], 0.10m));
         var a = r.Ancoras.Single(x => x.Tipo == "dupla_chance");
         a.DerivadaDe1x2.Should().BeTrue();
         a.DesvioNativa.Should().Be(Enumerable.Range(0, 3).Max(i => Math.Abs(dc[i] - nativa[i])));
@@ -577,8 +577,8 @@ public sealed class OddsApiIoTests
 
         var detalhe = api.Logs.Entradas.Where(e => e.Categoria == OddsApiIoFeedSource.LogAncoras).ToList();
         detalhe.Should().OnlyContain(e => e.Nivel == LogLevel.Debug);
-        detalhe.Select(e => e.Mensagem).Should().Contain(m => m.StartsWith("odds-api.io: mercado oi-61300001:1x2 ancorado por exchange(Betfair Exchange), tier Sharp, margem 0.06"));
-        detalhe.Select(e => e.Mensagem).Should().Contain(m => m.StartsWith("odds-api.io: mercado oi-61300001:dupla_chance ancorado por exchange(Betfair Exchange) derivada do 1x2, tier Sharp, margem 0.06"));
+        detalhe.Select(e => e.Mensagem).Should().Contain(m => m.StartsWith("odds-api.io: mercado oi-61300001:1x2 ancorado por exchange(Betfair Exchange), tier Sharp, margem 0.08"));
+        detalhe.Select(e => e.Mensagem).Should().Contain(m => m.StartsWith("odds-api.io: mercado oi-61300001:dupla_chance ancorado por exchange(Betfair Exchange) derivada do 1x2, tier Sharp, margem 0.08"));
         detalhe.Select(e => e.Mensagem).Should().Contain(m => m.StartsWith("odds-api.io: mercado oi-61300001:placar_exato ancorado por exchange(Betfair Exchange) via modelo de gols, tier Sharp, margem 0.12"));
         api.Logs.Mensagens.Should().Contain(m => m.Contains("exchange=") && m.Contains("sharp > exchange > mediana > unica"));
     }

@@ -15,7 +15,8 @@ public enum LedgerType
     AjusteGerente = 5,      // + ou - correcao manual registrada, com motivo
     ZeragemFechamento = 6,  // - zera o saldo restante no fechamento semanal
     ApostaDevolvida = 7,    // + SO void integral (jogo anulado, push total): o stake inteiro volta
-    Liquidacao = 8          // + retorno parcial sem ser void integral (ex.: meia-derrota): volta uma fracao do stake
+    Liquidacao = 8,         // + retorno parcial sem ser void integral (ex.: meia-derrota): volta uma fracao do stake
+    Cashout = 9             // + o cliente encerrou a aposta antes da liquidacao, pelo valor ofertado pela casa
 }
 
 /// <summary>

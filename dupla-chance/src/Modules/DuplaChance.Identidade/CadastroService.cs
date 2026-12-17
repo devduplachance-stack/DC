@@ -103,6 +103,41 @@ public sealed class CadastroService
         return ResultadoCadastro.Ok(new UsuarioCriado(usuario.Id, usuario.Login, usuario.Perfil, perfil.ClientId, usuario.CriadoEm));
     }
 
+    /// <summary>
+    /// Conta de GERENTE criada por um Admin (quem chama garante o perfil Admin): e-mail como login e senha inicial,
+    /// hasheada como a do cliente. Recusa e-mail invalido, senha curta e login ja usado (qualquer perfil).
+    /// </summary>
+    public ResultadoCadastro CadastrarGerente(string? email, string? senha, DateTimeOffset agora)
+    {
+        if (string.IsNullOrWhiteSpace(email) || !EmailValido(email))
+            return ResultadoCadastro.Recusado(MotivoRecusaCadastro.DadosInvalidos, "e-mail inválido");
+        if (string.IsNullOrEmpty(senha) || senha.Length < TamanhoMinimoSenha)
+            return ResultadoCadastro.Recusado(MotivoRecusaCadastro.DadosInvalidos, $"senha deve ter ao menos {TamanhoMinimoSenha} caracteres");
+
+        var login = Usuario.NormalizarLogin(email);
+        if (_db.Usuarios.Any(x => x.Login == login))
+            return ResultadoCadastro.Recusado(MotivoRecusaCadastro.LoginEmUso, "e-mail já cadastrado");
+
+        var usuario = CriarUsuario(login, senha, Perfil.Gerente, agora);
+        _db.Usuarios.Add(usuario);
+        try
+        {
+            _db.SaveChanges();
+        }
+        catch (DbUpdateException)
+        {
+            _db.ChangeTracker.Clear();
+            if (_db.Usuarios.Any(x => x.Login == login))
+                return ResultadoCadastro.Recusado(MotivoRecusaCadastro.LoginEmUso, "e-mail já cadastrado");
+            throw;
+        }
+        return ResultadoCadastro.Ok(new UsuarioCriado(usuario.Id, usuario.Login, usuario.Perfil, null, usuario.CriadoEm));
+    }
+
+    /// <summary>Gerentes cadastrados (para o Admin), do mais antigo ao mais novo.</summary>
+    public IReadOnlyList<Usuario> Gerentes()
+        => _db.Usuarios.AsNoTracking().Where(u => u.Perfil == Perfil.Gerente).OrderBy(u => u.CriadoEm).ThenBy(u => u.Login).ToList();
+
     /// <summary>Cria o Usuario com a senha hasheada (sem gravar). Usado tambem na semente de dev.</summary>
     public Usuario CriarUsuario(string loginNormalizado, string senha, Perfil perfil, DateTimeOffset agora)
     {

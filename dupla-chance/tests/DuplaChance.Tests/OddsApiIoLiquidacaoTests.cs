@@ -378,12 +378,12 @@ public sealed class OddsApiIoLiquidacaoTests : IDisposable
     [Fact]
     public async Task Ponta_a_ponta_odds_WS_placar_real_liquidacao_interna_e_escanteio_pelo_grade()
     {
-        // 1) odds ao vivo pelo WS (Bet365 so = varejo; escanteios com a margem exotica 9% + 2).
+        // 1) odds ao vivo pelo WS (Bet365 so = varejo; escanteios com a margem exotica 12% + 2).
         FutebolAoVivo();
         var familia = FamiliasMercado.DoTipo("escanteios_total_9.5");
         familia.Should().Be(FamiliaMercado.Escanteios);
         _book.ObterPreco(new SelectionId($"{Jogo}:escanteios_total_9.5:mais"))!.Odd
-            .Should().Be(Precificador.OddComMargem(0.5m, 0.11m));
+            .Should().Be(Precificador.OddComMargem(0.5m, 0.14m));
 
         var (resultado, oddResultado) = Apostar(100m, "1x2:casa");
         var (escanteio, oddEscanteio) = Apostar(50m, "escanteios_total_9.5:mais");

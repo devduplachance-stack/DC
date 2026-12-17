@@ -258,6 +258,35 @@ public sealed class IdentidadeModule : IModule
             .Produces(StatusCodes.Status403Forbidden)
             .Produces<ErroIdentidade>(StatusCodes.Status404NotFound);
 
+        // So ADMIN cria gerente (Gerente nao cria Gerente: sem escalada). A senha vem no corpo e so vira hash; nunca e
+        // logada (o log de requisicao nao grava corpo). Auditado (GerenteCriado, com o e-mail).
+        grupo.MapPost("/usuarios/gerente", [Authorize(Roles = Perfis.Admin)]
+            Results<Created<UsuarioResposta>, BadRequest<ErroIdentidade>, Conflict<ErroIdentidade>, ForbidHttpResult>
+            (CriarGerenteRequest req, ClaimsPrincipal usuario, CadastroService cadastro, TimeProvider relogio,
+             HttpContext http, ILoggerFactory logs) =>
+        {
+            if (usuario.Ator() is not { } admin)
+                return TypedResults.Forbid();
+            var agora = relogio.GetUtcNow();
+            var r = cadastro.CadastrarGerente(req.Email, req.Senha, agora);
+            if (r.Usuario is not { } u)
+            {
+                var erro = new ErroIdentidade(r.Recusa!.Value.ToString(), r.Mensagem!);
+                return r.Recusa == MotivoRecusaCadastro.LoginEmUso ? TypedResults.Conflict(erro) : TypedResults.BadRequest(erro);
+            }
+            http.RequestServices.GetService<IRegistroAuditoria>()?.RegistrarAposAcao(new EventoAuditoria(AcaoAuditoria.GerenteCriado, admin, null, null,
+                new Dictionary<string, string?> { ["email"] = u.Login, ["usuarioId"] = u.UsuarioId.ToString() }, agora),
+                logs.CreateLogger<CadastroService>());
+            return TypedResults.Created($"/api/identidade/usuarios/{u.UsuarioId}",
+                new UsuarioResposta(u.UsuarioId, u.Login, u.Perfil.ToString(), null, u.CriadoEm));
+        })
+            .Produces(StatusCodes.Status401Unauthorized);
+
+        grupo.MapGet("/usuarios/gerentes", [Authorize(Roles = Perfis.Admin)] (CadastroService cadastro) =>
+                TypedResults.Ok(cadastro.Gerentes().Select(g => new GerenteResposta(g.Id, g.Login, g.CriadoEm, g.TotpAtivo)).ToList()))
+            .Produces(StatusCodes.Status401Unauthorized)
+            .Produces(StatusCodes.Status403Forbidden);
+
         // So Admin: destrava quem ficou bloqueado por tentativas de codigo.
         grupo.MapPost("/usuarios/{usuarioId:guid}/destravar-2fa", [Authorize(Roles = Perfis.Admin)]
             Results<Ok<DestravarDoisFatoresResposta>, NotFound<ErroIdentidade>>

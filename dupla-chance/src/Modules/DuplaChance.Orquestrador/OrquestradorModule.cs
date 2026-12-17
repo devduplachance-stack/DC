@@ -38,6 +38,9 @@ public sealed class OrquestradorModule : IModule
         services.TryAddSingleton<IEsperaAceiteAoVivo, EsperaAceiteAoVivo>();
         services.AddScoped<IBetAcceptanceService, BetAcceptanceService>();
         services.AddScoped<LiquidacaoService>();
+        // Cashout: cotacao pelas odds atuais e execucao na mesma trava da liquidacao.
+        services.Configure<CashoutOpcoes>(config.GetSection(CashoutOpcoes.Secao));
+        services.AddScoped<CashoutService>();
         services.AddScoped<RelatorioPrecificacao>();
         // Liquidacao automatica: fim de jogo (IFonteResultado, da Ingestao) -> LiquidarJogo, um de cada vez.
         // Mercados novos (ex.: tenis) entram registrando outro IAvaliadorMercado.
@@ -117,7 +120,7 @@ public sealed class OrquestradorModule : IModule
             if (!string.IsNullOrWhiteSpace(status))
             {
                 if (!Enum.TryParse<StatusBilhete>(status, ignoreCase: true, out var filtro) || !Enum.IsDefined(filtro))
-                    return TypedResults.BadRequest(new ErroOrquestrador("status inválido (use Aberto, Ganho, Perdido ou Devolvido)"));
+                    return TypedResults.BadRequest(new ErroOrquestrador("status inválido (use Aberto, Ganho, Perdido, Devolvido ou Cashout)"));
                 consulta = consulta.Where(b => b.Status == filtro);
             }
             if (de is { } inicio)
@@ -158,6 +161,34 @@ public sealed class OrquestradorModule : IModule
         })
             .RequireAuthorization()
             .Produces(StatusCodes.Status401Unauthorized)
+            .WithTags("Bilhetes");
+
+        // Cashout: so o DONO (Cliente) cota e encerra; bilhete de outro cliente = 404 (nao revela que existe).
+        endpoints.MapGet("/api/bilhetes/{bilheteId:guid}/cashout", [Authorize(Roles = Perfis.Cliente)]
+            Results<Ok<CashoutResposta>, NotFound<ErroOrquestrador>, ForbidHttpResult>
+            (Guid bilheteId, ClaimsPrincipal usuario, CashoutService cashout) =>
+        {
+            if (usuario.ClientIdDoToken() is not { } clienteId) return TypedResults.Forbid();
+            return cashout.Cotar(bilheteId, clienteId) is { } c
+                ? TypedResults.Ok(CashoutResposta.De(c))
+                : TypedResults.NotFound(new ErroOrquestrador("bilhete não encontrado"));
+        }).WithTags("Bilhetes");
+
+        endpoints.MapPost("/api/bilhetes/{bilheteId:guid}/cashout", [Authorize(Roles = Perfis.Cliente)]
+            Results<Ok<CashoutExecutadoResposta>, UnprocessableEntity<CashoutRecusadoResposta>, NotFound<ErroOrquestrador>, BadRequest<ErroOrquestrador>, ForbidHttpResult>
+            (Guid bilheteId, CashoutRequest req, ClaimsPrincipal usuario, CashoutService cashout, IWalletService carteira) =>
+        {
+            if (usuario.ClientIdDoToken() is not { } clienteId) return TypedResults.Forbid();
+            if (req.Valor <= 0) return TypedResults.BadRequest(new ErroOrquestrador("informe o valor de cashout que você viu"));
+            if (cashout.Executar(bilheteId, clienteId, req.Valor, req.Versao, usuario.Ator()) is not { } r)
+                return TypedResults.NotFound(new ErroOrquestrador("bilhete não encontrado"));
+            if (!r.Executado)
+                return TypedResults.UnprocessableEntity(new CashoutRecusadoResposta(r.Motivo ?? CashoutService.MotivoValorMudou,
+                    r.NovaCotacao is { } n ? CashoutResposta.De(n) : null));
+            return TypedResults.Ok(new CashoutExecutadoResposta(bilheteId, StatusBilhete.Cashout.ToString(), r.ValorPago!.Value,
+                carteira.SaldoDisponivel(new ClientId(clienteId)).Amount));
+        })
+            .RequireRateLimiting(LimiteApostas.Politica)
             .WithTags("Bilhetes");
 
         // Push das liquidacoes do proprio cliente (status, retorno, saldo). Bearer no cabecalho (fetch).
@@ -227,6 +258,9 @@ public sealed class OrquestradorModule : IModule
 /// ou "HalfLost"; perna ja apurada pelo placar final fica como esta) e, so em
 /// Development, o instante da liquidacao (padrao: agora).
 /// </summary>
+/// <summary>Corpo do POST /api/bilhetes/{id}/cashout: o valor (e a versao) da cotacao que o cliente viu.</summary>
+public sealed record CashoutRequest(decimal Valor, string? Versao);
+
 public sealed record LiquidarRequest(Dictionary<string, string>? Resultados, DateTimeOffset? LiquidadoEm);
 
 /// <summary>

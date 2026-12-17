@@ -73,3 +73,9 @@ public sealed record DesativarDoisFatoresRequest(string Senha, string Codigo);
 
 /// <summary>Resultado do destravar: se o usuario estava mesmo bloqueado por tentativas.</summary>
 public sealed record DestravarDoisFatoresResposta(bool EstavaBloqueado);
+
+/// <summary>Corpo do POST /api/identidade/usuarios/gerente (so Admin): e-mail (login) e senha inicial.</summary>
+public sealed record CriarGerenteRequest(string? Email, string? Senha);
+
+/// <summary>Gerente cadastrado (GET /api/identidade/usuarios/gerentes, so Admin). Nunca traz senha nem hash.</summary>
+public sealed record GerenteResposta(Guid UsuarioId, string Email, DateTimeOffset CriadoEm, bool DoisFatoresAtivo);

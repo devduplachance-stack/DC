@@ -103,7 +103,7 @@ public sealed class OddsApiIoAoVivoTests
         j.Mercados.Should().OnlyContain(m => m.Mercado.AoVivo && m.Aberto);
         var antes = c.Preco("1x2:casa")!;
         // Varejo (1 casa): 1x2 com 6% + 2 pontos.
-        antes.Odd.Should().Be(Precificador.OddComMargem(ReferenciaSemVig.DeVig([1.85m, 3.25m, 4.20m])[0], 0.08m));
+        antes.Odd.Should().Be(Precificador.OddComMargem(ReferenciaSemVig.DeVig([1.85m, 3.25m, 4.20m])[0], 0.10m));
 
         c.P(Odds("updated", "Bet365", 482950, "1.70", "3.50", "4.80"));
         var depois = c.Preco("1x2:casa")!;
@@ -356,7 +356,7 @@ public sealed class OddsApiIoAoVivoTests
         Param(snap.Query, "includeSeq").Should().Be("true");
         Param(snap.Query, "eventIds").Should().Be(Id.ToString());
         c.Proc.LastSeq.Should().Be(777000);
-        c.Preco("1x2:casa")!.Odd.Should().NotBe(Precificador.OddComMargem(ReferenciaSemVig.DeVig([1.20m, 6.0m, 12.0m])[0], 0.08m),
+        c.Preco("1x2:casa")!.Odd.Should().NotBe(Precificador.OddComMargem(ReferenciaSemVig.DeVig([1.20m, 6.0m, 12.0m])[0], 0.10m),
             "a mensagem depois do resync nao foi processada (a conexao foi trocada)");
     }
 

@@ -13,6 +13,13 @@ public interface IOddsIngestionPort
 
     /// <summary>Mercado e jogo reais da selecao, ou null se a selecao nao existe no catalogo.</summary>
     SelectionLink? ObterVinculo(SelectionId selecao);
+
+    /// <summary>
+    /// Aditivo (cashout): probabilidade JUSTA (sem margem) atual da selecao, ou null sem preco aberto. Padrao: a que
+    /// veio com o preco; a Ingestao sobrescreve com o de-vig proporcional do mercado quando a fonte nao a manda.
+    /// </summary>
+    decimal? ProbabilidadeJustaAtual(SelectionId selecao)
+        => ObterPrecoAtual(selecao) is { Estado: PriceState.Open, ProbabilidadeJusta: > 0m and < 1m } p ? p.ProbabilidadeJusta : null;
 }
 
 public enum RiskOutcome { Aceitar, Recusar, Descarregar }
@@ -61,6 +68,13 @@ public interface IWalletService
     /// </summary>
     void CreditarLiquidacao(ClientId cliente, Money valor, string idempotencyKey, DateTimeOffset liquidadoEm)
         => CreditarPremio(cliente, valor, idempotencyKey, liquidadoEm);
+
+    /// <summary>
+    /// Credito do cashout (o cliente encerrou a aposta aberta pelo valor ofertado). Entra no extrato como "Cashout".
+    /// Idempotente pela chave, como os outros. (Acrescimo com implementacao padrao, como CreditarDevolucao.)
+    /// </summary>
+    void CreditarCashout(ClientId cliente, Money valor, string idempotencyKey, DateTimeOffset em)
+        => CreditarLiquidacao(cliente, valor, idempotencyKey, em);
 }
 
 /// <summary>Estado da conta, implementado pela Carteira. So a conta Bloqueada nao pode apostar.</summary>

@@ -74,6 +74,7 @@ O `ASPNETCORE_ENVIRONMENT=Production` já vem na imagem.
 | `Jwt__ValidadeMinutos` | `60` | validade do token |
 | `LimiteLogin__Requisicoes` / `__JanelaSegundos` | `10` / `60` | rate limit do login por IP |
 | `LimiteApostas__Requisicoes` / `__JanelaSegundos` | `20` / `60` | rate limit de `POST /api/apostas` por usuário (sem usuário: por IP); acima, 429 com `Retry-After` |
+| `Cashout__Habilitado` / `Cashout__Margem` | `true` / `0.06` | cashout de apostas abertas; a oferta fica `Margem` abaixo do valor justo (odds atuais de-vigadas) |
 | `JogoResponsavel__EsperaAfrouxarHoras` | `24` | jogo responsável: aumentar/remover um limite do cliente só vale depois desta espera (apertar vale na hora) |
 | `CacheBorda__SMaxAgeSegundos` / `__StaleWhileRevalidateSegundos` | `30` / `60` | cache na CDN da Vercel (via proxy `/borda` do front) dos GETs públicos e iguais para todos: vitrine, catálogo, busca, sugerida e `/precos` **sem jogo ao vivo**. Tudo o mais na API sai `no-store` (ao vivo, SSE, bilhete, conta, apostas, gestão). `0` desliga |
 | `Liquidacao__ReconciliacaoIntervaloSegundos` | `60` | reconciliação da liquidação |
@@ -92,7 +93,7 @@ O `ASPNETCORE_ENVIRONMENT=Production` já vem na imagem.
 | `Feed__OddsApiIo__VarreduraAoVivoSegundos` | `300` | rebusca de placar/status por `GET /events` (score/status não têm replay) |
 | `Feed__OddsApiIo__LiquidacaoExterna` | `true` | escanteios/cartões ofertados (margem exótica) e liquidados pelo `POST /settlements/grade`; `false` = nem são ofertados |
 | `Feed__OddsApiIo__Props` | `false` | Player Props (NBA/NFL) — mapeáveis, desligados por padrão |
-| `Precificacao__Margens__<Familia>` | ver appsettings | margem sobre a prob. justa por família (`Resultado3Vias` 6%, `TotalGols` 5%, `Escanteios` 9%...); o fator global do admin vem depois, na oferta |
+| `Precificacao__Margens__<Familia>` | ver appsettings | margem sobre a prob. justa por família (escada: `Vencedor2Vias`/`PontosGames` 7% < `Resultado3Vias`/`TotalGols`/`Handicap`/`AmbasMarcam` 8% < `Tempo` 10% < `Escanteios`/`Cartoes` 12% < `Props` 16%; `PlacarExato` 12%, `GolsDerivados` 10%; varejo = + `Precificacao__PenalidadeVarejo` 0,02; override de varejo em `Precificacao__MargensVarejo__<Familia>`); o fator global do admin vem depois, na oferta |
 | `Precificacao__PenalidadeVarejo` | `0.02` | pontos a mais quando a âncora é de 1 casa só (varejo) |
 | `Precificacao__MetodoDevig` | `Shin` | de-vig das casas e do exchange: `Shin` (corrige favorito-azarão), `Potencia` ou `Proporcional` (o antigo). Dupla chance (soma 2) é sempre proporcional |
 | `Precificacao__CoefSkewFavoritoAzarao` | `0.015` | margem efetiva = margem do tier + coef × ln(0,5/p): p=0,5 = tier; azarão p≈0,10 ≈ +2,4 pts; favorito p≈0,9 ≈ −0,9 pt (piso: metade do tier). `0` = margem plana |

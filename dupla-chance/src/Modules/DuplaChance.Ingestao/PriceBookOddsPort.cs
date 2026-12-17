@@ -31,6 +31,26 @@ public sealed class PriceBookOddsPort : IOddsIngestionPort
 
     public SelectionLink? ObterVinculo(SelectionId selecao) => _book.ObterVinculo(selecao);
 
+    /// <summary>
+    /// Prob. justa atual: a publicada com o preco; sem ela (feed que repassa so a odd), o de-vig proporcional do proprio
+    /// mercado nas odds BASE (todas as selecoes abertas). Null sem preco aberto, mercado fechado ou incompleto.
+    /// </summary>
+    public decimal? ProbabilidadeJustaAtual(SelectionId selecao)
+    {
+        if (_book.ObterPreco(selecao) is not { Estado: PriceState.Open } preco || preco.Odd <= 1m) return null;
+        if (preco.ProbabilidadeJusta is > 0m and < 1m) return preco.ProbabilidadeJusta;
+        if (_book.ObterVinculo(selecao) is not { } v || !_book.MercadoAberto(v.MarketId)) return null;
+        var mercado = _book.ObterJogo(v.FixtureId)?.Mercados.FirstOrDefault(m => m.Mercado.Id == v.MarketId);
+        if (mercado is null || mercado.Selecoes.Count < 2) return null;
+        var soma = 0m;
+        foreach (var s in mercado.Selecoes)
+        {
+            if (s.Preco is not { Estado: PriceState.Open } p || p.Odd <= 1m) return null;
+            soma += 1m / p.Odd;
+        }
+        return soma > 0m ? Math.Round(1m / preco.Odd / soma, 6) : null;
+    }
+
     /// <summary>Preco do book com a odd ofertada (fator global aplicado). Estado, versao e data seguem os do book.</summary>
     public Price? Ofertar(Price? precoBase)
         => precoBase is null ? null : precoBase with { Odd = _ajuste.Ajustar(precoBase.Odd) };

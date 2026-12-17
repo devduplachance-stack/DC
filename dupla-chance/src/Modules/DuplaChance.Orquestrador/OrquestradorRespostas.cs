@@ -60,3 +60,19 @@ public sealed record LiquidacaoResposta(
     string Status,
     decimal PremioCreditado,
     DateTimeOffset? LiquidadoEm);
+
+/// <summary>
+/// Cotacao de cashout (GET /api/bilhetes/{id}/cashout). Disponivel: Valor e Versao (mande os dois no POST).
+/// Indisponivel: Motivo (perna perdida, mercado suspenso, jogo encerrando/sem preco, aposta ja encerrada) e o front
+/// esconde o botao.
+/// </summary>
+public sealed record CashoutResposta(bool Disponivel, decimal? Valor, string? Versao, string? Motivo)
+{
+    public static CashoutResposta De(CotacaoCashout c) => new(c.Disponivel, c.Valor, c.Versao, c.Motivo);
+}
+
+/// <summary>Cashout feito: o bilhete fica Cashout, ValorPago creditado, e o saldo novo.</summary>
+public sealed record CashoutExecutadoResposta(Guid BilheteId, string Status, decimal ValorPago, decimal Saldo);
+
+/// <summary>Cashout recusado (422): "valor mudou" (com a cotacao nova para o cliente confirmar de novo) ou indisponivel.</summary>
+public sealed record CashoutRecusadoResposta(string Motivo, CashoutResposta? NovaCotacao);

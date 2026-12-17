@@ -224,7 +224,7 @@ public sealed class PrecificacaoFielTests
     public void Coef_0_desliga_o_skew_e_a_odd_ofertada_usa_a_margem_efetiva()
     {
         var plano = Precificador(0m);
-        plano.MargemEfetiva(0.10m, FamiliaMercado.Resultado3Vias, TierAncora.Sharp).Should().Be(0.06m);
+        plano.MargemEfetiva(0.10m, FamiliaMercado.Resultado3Vias, TierAncora.Sharp).Should().Be(0.08m);
 
         var pr = Precificador();
         var m = pr.MargemEfetiva(0.10m, FamiliaMercado.Resultado3Vias, TierAncora.Sharp);

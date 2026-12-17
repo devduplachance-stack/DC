@@ -20,6 +20,7 @@ public enum FamiliaMercado
     PontosGames,
     Escanteios,
     Cartoes,
+    /// <summary>Props de jogador (ciclo futuro): os mais soft, margem mais gorda da escada (~15-18%).</summary>
     Props,
     /// <summary>Empate anula (derivado do 1x2 justo): sem margem propria = a do 1x2.</summary>
     EmpateAnula,
@@ -27,7 +28,7 @@ public enum FamiliaMercado
     PlacarExato,
     /// <summary>Exoticos de gols pelo modelo: total do time, sem sofrer gol, par/impar, gols exatos, faixa, margem, quem marca, 1o/ultimo a marcar.</summary>
     GolsDerivados,
-    /// <summary>Mercados de tempo (1o/2o tempo, intervalo/final): varejo Shin, liquidados pelo grade.</summary>
+    /// <summary>Mercados de tempo (1o/2o tempo, intervalo/final): varejo Shin, liquidados pelo grade. Secundarios: margem acima do jogo inteiro.</summary>
     Tempo,
     /// <summary>Handicap europeu (3 vias): varejo Shin, liquidado pelo placar.</summary>
     HandicapEuropeu,
@@ -45,21 +46,34 @@ public sealed class PrecificacaoOpcoes
 {
     public const string Secao = "Precificacao";
 
+    /// <summary>
+    /// Margens SHARP padrao (nivel de varejo real; varejo = + PenalidadeVarejo). A prob. justa (de-vig sharp) continua
+    /// a referencia; so a margem em cima muda. Escada coerente, do mais eficiente ao mais soft:
+    /// <list type="number">
+    /// <item>eficiente 7%: Vencedor 2 vias e Pontos/Games (tenis, NBA, NFL), um pouco mais finos que o 1x2;</item>
+    /// <item>principal 8%: 1x2 (Dupla chance/Empate anula herdam), totais, handicap, ambas marcam;</item>
+    /// <item>secundario 10%: mercados de tempo (1o/2o tempo, intervalo/final), mais gordos que o jogo inteiro;</item>
+    /// <item>soft 12%: escanteios e cartoes;</item>
+    /// <item>softest ~15-18% (16%): props de jogador. Quando o ciclo de props entrar, sao os mais gordos: sem concorrente
+    /// sharp para ancorar e fluxo recreativo.</item>
+    /// </list>
+    /// Fora da escada: modelo de gols (placar exato 12%, derivados 10%) e handicap europeu 8%.
+    /// </summary>
     public static readonly IReadOnlyDictionary<FamiliaMercado, decimal> MargensPadrao = new Dictionary<FamiliaMercado, decimal>
     {
-        [FamiliaMercado.Resultado3Vias] = 0.06m,
-        [FamiliaMercado.TotalGols] = 0.05m,
-        [FamiliaMercado.AmbasMarcam] = 0.05m,
-        [FamiliaMercado.Handicap] = 0.05m,
-        [FamiliaMercado.Vencedor2Vias] = 0.05m,
-        [FamiliaMercado.PontosGames] = 0.05m,
-        [FamiliaMercado.Escanteios] = 0.09m,
-        [FamiliaMercado.Cartoes] = 0.09m,
-        [FamiliaMercado.Props] = 0.10m,
+        [FamiliaMercado.Resultado3Vias] = 0.08m,
+        [FamiliaMercado.TotalGols] = 0.08m,
+        [FamiliaMercado.AmbasMarcam] = 0.08m,
+        [FamiliaMercado.Handicap] = 0.08m,
+        [FamiliaMercado.Vencedor2Vias] = 0.07m,
+        [FamiliaMercado.PontosGames] = 0.07m,
+        [FamiliaMercado.Escanteios] = 0.12m,
+        [FamiliaMercado.Cartoes] = 0.12m,
+        [FamiliaMercado.Props] = 0.16m,
         [FamiliaMercado.PlacarExato] = 0.12m,
-        [FamiliaMercado.GolsDerivados] = 0.07m,
-        [FamiliaMercado.Tempo] = 0.08m,
-        [FamiliaMercado.HandicapEuropeu] = 0.07m,
+        [FamiliaMercado.GolsDerivados] = 0.10m,
+        [FamiliaMercado.Tempo] = 0.10m,
+        [FamiliaMercado.HandicapEuropeu] = 0.08m,
         // DuplaChance e EmpateAnula: sem entrada = a margem do Resultado3Vias (derivados do 1x2 justo).
     };
 

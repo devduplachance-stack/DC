@@ -20,16 +20,21 @@ public sealed class PrecificacaoTests
     }
 
     [Theory]
-    [InlineData(FamiliaMercado.Resultado3Vias, 0.06)]
-    [InlineData(FamiliaMercado.DuplaChance, 0.06)]
-    [InlineData(FamiliaMercado.TotalGols, 0.05)]
-    [InlineData(FamiliaMercado.AmbasMarcam, 0.05)]
-    [InlineData(FamiliaMercado.Handicap, 0.05)]
-    [InlineData(FamiliaMercado.Vencedor2Vias, 0.05)]
-    [InlineData(FamiliaMercado.PontosGames, 0.05)]
-    [InlineData(FamiliaMercado.Escanteios, 0.09)]
-    [InlineData(FamiliaMercado.Cartoes, 0.09)]
-    [InlineData(FamiliaMercado.Props, 0.10)]
+    [InlineData(FamiliaMercado.Resultado3Vias, 0.08)]
+    [InlineData(FamiliaMercado.DuplaChance, 0.08)]
+    [InlineData(FamiliaMercado.EmpateAnula, 0.08)]
+    [InlineData(FamiliaMercado.TotalGols, 0.08)]
+    [InlineData(FamiliaMercado.AmbasMarcam, 0.08)]
+    [InlineData(FamiliaMercado.Handicap, 0.08)]
+    [InlineData(FamiliaMercado.HandicapEuropeu, 0.08)]
+    [InlineData(FamiliaMercado.Vencedor2Vias, 0.07)]
+    [InlineData(FamiliaMercado.PontosGames, 0.07)]
+    [InlineData(FamiliaMercado.Escanteios, 0.12)]
+    [InlineData(FamiliaMercado.Cartoes, 0.12)]
+    [InlineData(FamiliaMercado.Props, 0.16)]
+    [InlineData(FamiliaMercado.Tempo, 0.10)]
+    [InlineData(FamiliaMercado.PlacarExato, 0.12)]
+    [InlineData(FamiliaMercado.GolsDerivados, 0.10)]
     public void Margens_padrao_por_familia_e_penalidade_de_varejo_de_2_pontos(FamiliaMercado f, double sharp)
     {
         var p = P();
@@ -43,8 +48,8 @@ public sealed class PrecificacaoTests
         var p = P();
         var sharp = p.Ofertar(0.5m, FamiliaMercado.Resultado3Vias, TierAncora.Sharp);
         var varejo = p.Ofertar(0.5m, FamiliaMercado.Resultado3Vias, TierAncora.Varejo);
-        sharp.Should().Be(1.88m);   // 1 / (0.5 x 1.06) = 1.886 -> 1.88
-        varejo.Should().Be(1.85m);  // 1 / (0.5 x 1.08) = 1.851 -> 1.85
+        sharp.Should().Be(1.85m);   // 1 / (0.5 x 1.08) = 1.851 -> 1.85
+        varejo.Should().Be(1.81m);  // 1 / (0.5 x 1.10) = 1.818 -> 1.81
         varejo.Should().BeLessThan(sharp);
     }
 
@@ -60,7 +65,7 @@ public sealed class PrecificacaoTests
         p.Margem(FamiliaMercado.DuplaChance, TierAncora.Sharp).Should().Be(0.07m);
         p.Margem(FamiliaMercado.DuplaChance, TierAncora.Varejo).Should().Be(0.10m);
         p.Margem(FamiliaMercado.Escanteios, TierAncora.Varejo).Should().Be(0.15m);
-        p.Margem(FamiliaMercado.Escanteios, TierAncora.Sharp).Should().Be(0.09m);
+        p.Margem(FamiliaMercado.Escanteios, TierAncora.Sharp).Should().Be(0.12m);
 
         P(o => o.Margens["DuplaChance"] = 0.04m).Margem(FamiliaMercado.DuplaChance, TierAncora.Sharp).Should().Be(0.04m);
     }

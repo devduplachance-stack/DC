@@ -8,7 +8,8 @@ namespace DuplaChance.Orquestrador;
 // Gravado como inteiro: nunca renumerar. Depois de liquidado, o status sai do retorno (ValorPago) contra o
 // stake: Ganho = voltou mais que o stake; Devolvido = voltou exatamente o stake (anulada, push); Perdido =
 // voltou menos (0, ou parte, ex.: meia-derrota numa linha de quarto).
-public enum StatusBilhete { Aberto = 1, Ganho = 2, Perdido = 3, Devolvido = 4 }
+// Cashout (aditivo): o cliente encerrou a aposta antes da liquidacao, pelo valor que a casa ofertou (ValorPago).
+public enum StatusBilhete { Aberto = 1, Ganho = 2, Perdido = 3, Devolvido = 4, Cashout = 5 }
 
 /// <summary>
 /// Bilhete aceito. Guarda o que o cliente apostou e a odd total travada no aceite.
@@ -104,6 +105,21 @@ public sealed class Bilhete
             throw new InvalidOperationException($"Bilhete ja liquidado: {Status} -> {destino}.");
         Status = destino;
         ValorPago = valorPago;
+        LiquidadoEm = agora;
+    }
+
+    /// <summary>
+    /// Aberto -> Cashout: o cliente encerrou antes da liquidacao pelo valor ofertado. Quem credita e o CashoutService,
+    /// antes de marcar (mesma ordem da liquidacao). As pernas seguem sendo apuradas no fim de jogo (so registro).
+    /// </summary>
+    public void EncerrarPorCashout(decimal valor, DateTimeOffset agora)
+    {
+        if (valor <= 0m)
+            throw new ArgumentOutOfRangeException(nameof(valor), "O valor do cashout deve ser positivo.");
+        if (Status != StatusBilhete.Aberto)
+            throw new InvalidOperationException($"Bilhete ja encerrado: {Status} -> Cashout.");
+        Status = StatusBilhete.Cashout;
+        ValorPago = valor;
         LiquidadoEm = agora;
     }
 

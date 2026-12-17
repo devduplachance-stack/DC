@@ -20,6 +20,10 @@ public enum AcaoAuditoria
     /// <summary>Admin alterou o fator global das odds. Sem cliente; detalhes "anterior" e "novo" (em %).</summary>
     FatorOddsAlterado = 8,
     LiquidacaoPendenteManual = 9,
+    /// <summary>O cliente encerrou a aposta aberta antes da liquidacao (cashout). Ator = o proprio cliente.</summary>
+    Cashout = 10,
+    /// <summary>Admin criou uma conta de Gerente. Sem cliente; detalhe "email".</summary>
+    GerenteCriado = 11,
 }
 
 /// <summary>
