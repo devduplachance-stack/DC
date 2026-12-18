@@ -29,6 +29,19 @@ public sealed class Usuario
     /// <summary>Usado quando o PasswordHasher pede rehash (algoritmo/iteracoes mais novos).</summary>
     internal void TrocarHash(string novoHash) => SenhaHash = novoHash;
 
+    /// <summary>
+    /// Carimbo de seguranca: vai no token (claim "cv") e e conferido em toda requisicao autenticada. Sobe a cada troca
+    /// de senha, entao os tokens emitidos antes deixam de valer (sessao comprometida nao sobrevive ao reset).
+    /// </summary>
+    public int VersaoCredencial { get; private set; }
+
+    /// <summary>Senha nova escolhida pelo usuario (reset por e-mail): troca o hash e revoga os tokens emitidos.</summary>
+    internal void RedefinirSenha(string novoHash)
+    {
+        SenhaHash = novoHash;
+        VersaoCredencial++;
+    }
+
     // ---- 2FA (TOTP) ----
 
     /// <summary>

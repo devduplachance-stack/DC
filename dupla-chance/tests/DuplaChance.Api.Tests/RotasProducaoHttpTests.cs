@@ -1,3 +1,4 @@
+using Microsoft.Extensions.DependencyInjection;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
@@ -40,14 +41,28 @@ public sealed class RotasProducaoHttpTests : IDisposable
 
     public void Dispose() => _fabrica.Dispose();
 
-    /// <summary>JWT de gerente com os parametros de producao (emissor/audiencia do appsettings.json).</summary>
-    private static string TokenGerente() => new JsonWebTokenHandler().CreateToken(new SecurityTokenDescriptor
+    /// <summary>
+    /// JWT de gerente com os parametros de producao (emissor/audiencia do appsettings.json). O gerente existe no banco:
+    /// o carimbo de credencial recusa token de usuario inexistente.
+    /// </summary>
+    private string TokenGerente()
+    {
+        using var escopo = _fabrica.Services.CreateScope();
+        var db = escopo.ServiceProvider.GetRequiredService<DuplaChance.Identidade.IdentidadeDbContext>();
+        var gerente = new DuplaChance.Identidade.Usuario($"gerente-{Guid.NewGuid():N}@producao.teste", "x",
+            DuplaChance.Identidade.Perfil.Gerente, DateTimeOffset.UtcNow);
+        db.Usuarios.Add(gerente);
+        db.SaveChanges();
+        return AssinarGerente(gerente.Id);
+    }
+
+    private static string AssinarGerente(Guid usuarioId) => new JsonWebTokenHandler().CreateToken(new SecurityTokenDescriptor
     {
         Issuer = "dupla-chance-api",
         Audience = "dupla-chance",
         Claims = new Dictionary<string, object>
         {
-            ["sub"] = Guid.NewGuid().ToString(),
+            ["sub"] = usuarioId.ToString(),
             ["perfil"] = "Gerente",
             ["email"] = "gerente@producao.teste",
         },

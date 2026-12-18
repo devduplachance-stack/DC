@@ -107,11 +107,23 @@ public sealed class IdentidadeModule : IModule
             .ValidateOnStart();
 
         services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme).AddJwtBearer();
+        services.AddSingleton(sp => CarimboCredencial.DoBanco(sp.GetRequiredService<IServiceScopeFactory>(), sp.GetRequiredService<TimeProvider>()));
         services.AddOptions<JwtBearerOptions>(JwtBearerDefaults.AuthenticationScheme)
             .Configure<IOptions<OpcoesJwt>>((bearer, jwt) =>
             {
                 bearer.MapInboundClaims = false; // mantem "sub", "perfil" e "clientId" com esses nomes
                 bearer.TokenValidationParameters = AutenticacaoService.ParametrosDeValidacao(jwt.Value);
+                // Carimbo de seguranca: token emitido antes de um reset de senha deixa de valer (401).
+                bearer.Events = new JwtBearerEvents
+                {
+                    OnTokenValidated = ctx =>
+                    {
+                        var carimbos = ctx.HttpContext.RequestServices.GetRequiredService<CarimboCredencial>();
+                        if (ctx.Principal is null || !carimbos.Valido(ctx.Principal))
+                            ctx.Fail("credencial revogada (senha redefinida)");
+                        return Task.CompletedTask;
+                    },
+                };
             });
 
         services.Configure<SementesDev>(config.GetSection(SementesDev.Secao));

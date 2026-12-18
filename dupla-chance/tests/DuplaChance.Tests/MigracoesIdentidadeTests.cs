@@ -28,6 +28,7 @@ public sealed class MigracoesIdentidadeTests
         db.GetService<IMigrationsModelDiffer>().GetDifferences(snapshot.GetRelationalModel(), atual.GetRelationalModel())
             .Should().BeEmpty("toda mudanca de modelo precisa de migracao");
         db.Database.GetMigrations().Should().Contain(m => m.EndsWith("_ContatoEnderecoCliente"))
-            .And.Contain(m => m.EndsWith("_RedefinicaoSenhaPorEmail"));
+            .And.Contain(m => m.EndsWith("_RedefinicaoSenhaPorEmail"))
+            .And.Contain(m => m.EndsWith("_VersaoCredencialUsuario"));
     }
 }

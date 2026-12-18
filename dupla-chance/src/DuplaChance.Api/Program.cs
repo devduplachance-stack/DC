@@ -35,6 +35,10 @@ var modules = new IModule[]
 };
 foreach (var m in modules)
     m.RegistrarServicos(builder.Services, builder.Configuration);
+// Relatorio semanal por e-mail (numeros agregados de varios modulos; por isso mora aqui, na composicao).
+builder.Services.AddRelatorioSemanal(builder.Configuration);
+// Trilho "Apostas populares" da home (volume recente de apostas + preco do book; retrato em memoria).
+builder.Services.AddApostasPopulares(builder.Configuration);
 
 // --- Autorizacao. A autenticacao JWT (AddAuthentication + JwtBearer) e registrada pelo modulo
 // Identidade, que tambem emite o token. Os endpoints declaram o acesso: os de cliente/gestao exigem token e perfil
@@ -232,6 +236,7 @@ app.MapGet("/", () => Results.Ok(new { app = "Dupla Chance API", status = "ok", 
 
 foreach (var m in modules)
     m.MapearEndpoints(app);
+app.MapApostasPopulares();
 
 app.Run();
 

@@ -24,6 +24,8 @@ public enum AcaoAuditoria
     Cashout = 10,
     /// <summary>Admin criou uma conta de Gerente. Sem cliente; detalhe "email".</summary>
     GerenteCriado = 11,
+    /// <summary>Relatorio semanal enviado por e-mail (ator Sistema). Sem cliente; detalhes "inicio", "fim", "destinatarios" (quantidade).</summary>
+    RelatorioSemanalEnviado = 12,
 }
 
 /// <summary>

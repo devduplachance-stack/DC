@@ -78,6 +78,13 @@ O `ASPNETCORE_ENVIRONMENT=Production` já vem na imagem.
 | `Email__Remetente` / `Email__NomeRemetente` | vazio / `Dupla Chance` | remetente dos e-mails; o endereço precisa estar validado no Brevo (Senders & IP) |
 | `Email__BaseUrlFront` | `http://localhost:3000` | URL pública do front na Vercel (ex.: `https://<app>.vercel.app`): base do link `/redefinir-senha?token=...` |
 | `Email__Brevo__KeepAliveDias` | `30` | keep-alive da chave: `GET /v3/account` ao subir e a cada N dias (não envia e-mail; loga sucesso/falha); `0` desliga |
+| `RelatorioSemanal__Habilitado` | `false` | liga o relatório semanal por e-mail (números agregados: apostas, volume, GGR e margem, clientes ativos, cadastros, cashouts, pagamentos do fechamento, top ligas/jogos, exposição aberta; sem dado de cliente). Também mantém a chave do Brevo em uso (o keep-alive acima segue como reserva) |
+| `RelatorioSemanal__Destinatarios` | vazio | e-mails separados por vírgula (ex.: `dono@x.com,socio@y.com`). Sem destinatário, não envia |
+| `RelatorioSemanal__DiaSemana` / `RelatorioSemanal__Hora` | `Monday` / `8` | quando enviar (horário de Brasília); cobre os 7 dias até esse momento. Um envio por semana (registrado na auditoria como `RelatorioSemanalEnviado`); falha do Brevo é logada e tentada de novo de hora em hora (até 3 vezes) |
+| `ApostasPopulares__JanelaHoras` | `24` | janela de apostas recentes do trilho "Apostas populares" da home |
+| `ApostasPopulares__MinimoApostas` / `ApostasPopulares__Maximo` | `2` / `8` | bilhetes mínimos para uma seleção contar como popular / cartões no trilho (pouco volume: completa com o favorito do 1x2 dos jogos em destaque) |
+| `ApostasPopulares__IntervaloSegundos` | `120` | recálculo do trilho (o banco só é lido aqui; a rota `/api/vitrine/populares` serve da memória) |
+| `ApostasPopulares__TetoExposicaoSelecao` | `2500` | teto (R$) da exposição aberta da casa numa seleção (soma de prêmio potencial − stake dos bilhetes abertos com ela). Acima disso a seleção não entra no trilho, nem pelo fallback (o jogo cujo favorito passou do teto sai do fallback) |
 | `RedefinicaoSenha__ValidadeMinutos` | `60` | validade do link de redefinição (5–60 min; uso único) |
 | `LimiteEsqueciSenha__Requisicoes` / `__JanelaSegundos` | `5` / `900` | rate limit de `POST /api/identidade/esqueci-senha` por IP; acima, 429 com `Retry-After` |
 | `Cashout__Habilitado` / `Cashout__Margem` | `true` / `0.06` | cashout de apostas abertas; a oferta fica `Margem` abaixo do valor justo (odds atuais de-vigadas) |

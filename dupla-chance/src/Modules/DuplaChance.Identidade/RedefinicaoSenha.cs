@@ -53,6 +53,7 @@ public sealed class RedefinicaoSenhaService
     private readonly IOptionsMonitor<OpcoesRedefinicaoSenha> _opcoes;
     private readonly TimeProvider _relogio;
     private readonly ILogger<RedefinicaoSenhaService> _log;
+    private readonly CarimboCredencial? _carimbos;
 
     public RedefinicaoSenhaService(
         IdentidadeDbContext db,
@@ -61,8 +62,10 @@ public sealed class RedefinicaoSenhaService
         IOptionsMonitor<OpcoesEmail> email,
         IOptionsMonitor<OpcoesRedefinicaoSenha> opcoes,
         TimeProvider relogio,
-        ILogger<RedefinicaoSenhaService> log)
+        ILogger<RedefinicaoSenhaService> log,
+        CarimboCredencial? carimbos = null)
     {
+        _carimbos = carimbos;
         _db = db;
         _hasher = hasher;
         _fila = fila;
@@ -118,12 +121,14 @@ public sealed class RedefinicaoSenhaService
         if (usuario is null)
             return ResultadoRedefinicaoSenha.Recusado(FalhaRedefinicaoSenha.TokenInvalido, MensagemTokenInvalido, CampoToken);
 
-        usuario.TrocarHash(_hasher.HashPassword(usuario, novaSenha));
+        usuario.RedefinirSenha(_hasher.HashPassword(usuario, novaSenha));
         // Usa este e invalida qualquer outro aberto do mesmo usuario.
         foreach (var t in _db.TokensRedefinicaoSenha.Where(t => t.UsuarioId == usuario.Id && t.UsadoEm == null).ToList())
             t.MarcarUsado(agora);
         registro.MarcarUsado(agora);
         _db.SaveChanges();
+        // Tokens emitidos antes do reset param de valer ja na proxima requisicao.
+        _carimbos?.Atualizar(usuario.Id, usuario.VersaoCredencial);
 
         _log.LogInformation("Senha redefinida pelo link de e-mail para o usuario {UsuarioId}", usuario.Id);
         return ResultadoRedefinicaoSenha.Ok;

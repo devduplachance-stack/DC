@@ -197,6 +197,11 @@ namespace DuplaChance.Identidade.Migrations
                     b.Property<long?>("TotpUltimoPasso")
                         .HasColumnType("bigint");
 
+                    b.Property<int>("VersaoCredencial")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(0);
+
                     b.HasKey("Id");
 
                     b.HasIndex("Login")

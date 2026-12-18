@@ -142,6 +142,7 @@ public sealed class AutenticacaoService
             [ClaimsDuplaChance.Email] = usuario.Login, // so para exibir (o front mostra "logado como")
             [ClaimsDuplaChance.Perfil] = usuario.Perfil.ToString(),
             [JwtRegisteredClaimNames.Jti] = Guid.NewGuid().ToString("N"),
+            [CarimboCredencial.Claim] = usuario.VersaoCredencial,
         };
         if (clientId is { } c)
             claims[ClaimsDuplaChance.ClientId] = c.ToString();
